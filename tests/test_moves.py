@@ -2,13 +2,17 @@
 
 import os
 import shutil
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping
 
 import pytest
 
 from burrow import finder
+from burrow.changes import Changes
 from burrow.jobs import moves
 from burrow.jobs.moves import SearchFolder
+from burrow.jobs.refresh import Refresh
 from burrow.messages import BurrowError
 from burrow.paths import to_vault
 
@@ -309,3 +313,39 @@ def test_moved_during_the_upload(lab: Lab) -> None:
     }
     assert all(map(lab.is_safe, lab.files_in_vault()))
     assert lab.check_everything() == "done"
+
+
+@pytest.mark.parametrize("is_found_in_time", [True, False])
+def test_moved_file_is_not_offered_after_its_record_was_deleted(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, is_found_in_time: bool
+) -> None:
+    """Deleted from Drive on purpose, so its new place is not a new file to upload."""
+    monkeypatch.setattr(Changes, "SECONDS_BETWEEN_LOOKS", 1)
+    old = write(lab.path("added", "a", "film.bin"), 300 * KB)
+    new = lab.path("added", "b", "film.bin")
+    assert lab.upload(lab.path("added")) == "done"
+    may_search = threading.Event()
+    ask_windows = Changes._ask_windows
+
+    def ask_later(
+        changes: Changes, lost: Iterable[str], disks: Mapping[int, str]
+    ) -> dict[str, str]:
+        may_search.wait(30)
+        return ask_windows(changes, lost, disks)
+
+    monkeypatch.setattr(Changes, "_ask_windows", ask_later)
+    os.makedirs(os.path.dirname(new))
+    os.rename(old, new)
+    lab.vault.worker.add(Refresh())
+    if is_found_in_time:
+        may_search.set()
+        assert eventually(lambda: lab.questions("moved"))
+    else:
+        assert eventually(lambda: lab.vault.changes.is_searching)
+    lab.api.remove_from_cloud([to_vault(old)], "cloud", "DELETE", False)
+    assert eventually(lambda: not lab.vault.catalog.latest)
+    may_search.set()
+    lab.wait()
+    time.sleep(4)
+    assert not lab.questions()
+    assert lab.state(new) == "local"

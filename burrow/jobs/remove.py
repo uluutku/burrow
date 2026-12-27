@@ -13,7 +13,7 @@ from .. import windows
 from ..catalog import count_and_size
 from ..file_tree import FileState
 from ..messages import BurrowError, Message, message
-from ..paths import as_pattern, name_of, smallest_cover, to_windows
+from ..paths import as_pattern, name_of, smallest_cover, to_vault, to_windows
 from ..worker import Job, NothingToReport, Work
 from .refresh import refresh, scan_disks, synchronize_extras
 from .verify import check_files, forget_deleted_packs
@@ -134,7 +134,9 @@ class RemoveFromCloud(Job):
         paths = {path for path in self.paths if path in vault.catalog.latest}
         if not paths:
             return message("There is no file to delete.")
-        vault.notes.add_declined(paths)  # The file here is not offered as a new one.
+        # The files here are not offered as new ones, neither in their old place nor in a new one.
+        moved = map(to_vault, vault.changes.moved_files_among(paths))
+        vault.notes.add_declined(paths.union(moved))
         remove_records(work, paths, "Taking the files off the list in Drive")
         if self.off_the_list:
             vault.catalog.take_off_list(self.off_the_list)

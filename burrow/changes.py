@@ -238,7 +238,12 @@ class Changes:
             vault.save()
 
     def add_moves(self, found: Mapping[str, str], searched: Collection[str]) -> None:
-        catalog = self._vault.catalog
+        catalog, notes = self._vault.catalog, self._vault.notes
+        # Deleted from Drive while the search was running: nothing to ask, and not a new file.
+        deleted = {old for old in found if old not in catalog.latest and old in notes.declined}
+        if deleted:
+            notes.add_declined(to_vault(found[old]) for old in deleted)
+            found = {old: file for old, file in found.items() if old not in deleted}
         questions = []
         for group in group_moves(found):
             old, new = group.old_folder, group.new_folder
