@@ -1,0 +1,13 @@
+.venv/
+bin/
+dist/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Never commit anything that belongs to a vault.
+*.key
+settings.json
+burrow-recovery*
+*.log
+.test-output/

@@ -1,0 +1,91 @@
+# Architecture
+
+Burrow is a Python process with a [pywebview](https://pywebview.flowrl.com) window. restic does the
+backup work, and rclone is its way to Google Drive.
+
+## The way of a file to Drive
+
+```
+file → restic → verifying proxy → rclone (crypt) → Google Drive
+      1st lock                     2nd lock
+```
+
+restic splits files into parts, encrypts them and packs them into pieces of 32 or 64 MB. It sends
+the pieces to a REST server, which is the **verifying proxy** (`engine/verifying_proxy.py`). The
+proxy passes each piece on to rclone and answers restic only when the piece is proven to be in Drive:
+
+1. It asks Drive for the size, the MD5 and the first 32 bytes of the stored object.
+2. Those bytes hold the random nonce that rclone chose. With it, the proxy encrypts its own copy of
+   the piece in the same way and gets the exact MD5 the object must have.
+3. If anything differs, it uploads the piece again.
+
+So no piece is ever downloaded to be checked. Hashes of verified objects are kept in
+`vault/packs.py`, and later checks compare them with a new listing from Drive.
+
+## Packages
+
+| Module | Task |
+| --- | --- |
+| `vault/` | The formats of rclone crypt and restic, read directly. Drive access, key file, state |
+| `engine/` | Runs restic and rclone, and the proxy between them |
+| `jobs/` | Everything that takes long. One job runs at a time |
+| `player/` | Streams videos out of the vault to mpv |
+| `catalog.py`, `file_tree.py` | The list of files, compared with this computer |
+| `changes.py`, `finder.py` | Notices moved, new and changed files, and prepares the questions |
+| `worker.py` | The queue of jobs: progress, cancelling, results |
+| `open_vault.py` | Everything that exists only while the vault is unlocked |
+| `application.py`, `api.py` | Unlocking and setup, and the methods the page can call |
+| `ui/` | The page: plain JavaScript modules without a build step |
+
+Lower rows may use the ones above them, not the other way round. `open_vault.py` connects them.
+
+## Folders in Drive
+
+```
+Burrow/              every name below is encrypted
+  repository/        a normal restic repository
+  extras/            small helper files, all of which can be made again
+```
+
+The extras hold the list of files, the positions of video parts, and pictures. With them, the list
+opens without reading the repository. They are sealed with a key that is made from both locks.
+
+Everything on this computer is in `%LOCALAPPDATA%\Burrow`. `vault.key` holds all keys and the state
+of the vault, encrypted with the password.
+
+## Rules the code keeps
+
+- **A file here is never touched without proof** that Drive has the same content, and that proof is
+  made again at that moment.
+- **The record is corrected before anything is deleted.** A moved file gets its new record first,
+  and the old one goes only after the new one is verified. A crash between the two steps leaves two
+  records, never none.
+- **Unfinished work is noted first.** `VaultState` says what an interrupted upload or cancellation
+  has to make up for at the next start.
+- **Nothing readable reaches the disk** while a video plays. The buffer is encrypted, and only mpv's
+  memory holds the opened picture.
+- **Costs do not grow with file size** where that can be avoided. A check of 100 GB transfers about
+  1 MB, and a million small files are handled in lists, not one by one.
+
+## Playing a video
+
+Videos are uploaded in an order and piece size that suits reading them back. `vault/part_map.py`
+notes where each part of a video lies inside the objects in Drive. `player/stream.py` fetches the
+parts ahead of the picture, compares each one with its SHA-256 and writes it to the buffer.
+`player/server.py` hands them to mpv over a local address with a random token.
+
+`player/player.py` measures the line. If it is too slow for the video, playback starts once enough
+is there to reach the end without a stop.
+
+## Texts
+
+Python never sends finished sentences. It sends an English template with its values, and `ui/text.js`
+translates and fills it in. The English template is the key in `ui/tr.json`. `tests/test_texts.py`
+fails if a text has no translation.
+
+To add a language, add its table and one line in `LANGUAGES`.
+
+## Vaults of the first version
+
+The program was called Kasa before version 2. `legacy.py` reads its key file, which stays unchanged,
+and `recovery.py` reads its recovery codes. Such a vault keeps its old folder names in Drive.
