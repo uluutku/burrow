@@ -1,7 +1,7 @@
 [project]
 name = "burrow"
 version = "2.0.0"
-description = "A double-locked file vault on your own Google Drive that proves every upload arrived."
+description = "Cold storage for your archive, in a cloud you do not have to trust."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"

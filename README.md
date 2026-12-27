@@ -1,15 +1,40 @@
 # Burrow
 
-A Windows app that keeps your files in your own Google Drive, locked twice before they leave the
-computer, and that **proves each upload arrived** before it calls a file stored. Videos in the
-vault can be watched directly from Drive.
+Cold storage for your archive, in a cloud you do not have to trust.
 
-![A folder of videos in Burrow](docs/screenshot.png)
+Burrow is a Windows app that turns ordinary cloud space, today Google Drive, into a safe place for a
+long-term copy of your files. Everything is locked twice on your computer before it leaves. What
+arrives in the cloud is of no use to Google, or to anyone who gets into your account.
+
+**What you see in Burrow:**
+
+![A folder of videos in Burrow, with names, pictures and lengths](docs/screenshot.png)
+
+**What the cloud has of the same folder:**
+
+![The same videos in the cloud: scrambled names, unknown types and unreadable bytes](docs/in-the-cloud.png)
+
+<sub>Drawn as a plain file list. The names, sizes and bytes are the real ones of the vault above.</sub>
 
 ## Why
 
-A cloud folder can list a file by name while its content is empty or damaged. Burrow never takes
-"upload complete" as an answer:
+Cloud storage is a cheap and easy place for one more copy of an archive: a place that survives a
+broken disk, a theft or a fire at home. Many people still do not use it for what matters most,
+because the provider can read the files, and so can anyone who takes over the account.
+
+Burrow removes that reason:
+
+- **Only you can open it.** Contents, file names and folders are encrypted with keys that never leave
+  your computer unlocked. The cloud holds nothing but pieces of noise.
+- **It is made for archives.** Upload a folder, let Burrow verify it, and leave it there for years.
+  Once it is safe, you can free the space on your own disk and still see every file in the list.
+- **It does not depend on Burrow.** With your keys, two well-known free programs can open the vault
+  too, even if this one is gone by then.
+
+## A copy you can rely on
+
+An archive is worth nothing if it turns out to be damaged on the day you need it. A cloud folder can
+list a file by name while its content is empty, so Burrow never takes "upload complete" as an answer:
 
 - **Every piece is checked right after its upload.** Burrow asks Drive what it stored and compares
   size and MD5 with the values the encrypted piece must have. A piece that is empty, short,
@@ -25,9 +50,9 @@ A cloud folder can list a file by name while its content is empty or damaged. Bu
 ## What it does
 
 - **Shows where each file is**: here and in Drive, only in Drive, not uploaded, or changed here.
-- **Plays videos from Drive** in [mpv](https://mpv.io), and fetches only the parts that are needed.
-  If the line is slower than the video, it works out how much must be there first and shows the
-  remaining time. The buffer on the disk stays locked.
+- **Plays videos straight from the archive** in [mpv](https://mpv.io), and fetches only the parts
+  that are needed. If the line is slower than the video, it works out how much must be there first
+  and shows the remaining time. The buffer on the disk stays locked.
 - **Makes preview pictures** at upload time. They are stored locked and stay blurred until you point
   at them. Moving over one shows eight moments of the video.
 - **Follows moved files.** Burrow finds files that were moved or renamed, asks, compares the whole
