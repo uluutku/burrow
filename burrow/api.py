@@ -25,7 +25,7 @@ from .jobs.leftovers import (
 from .jobs.moves import Moves, RecordMoves, SearchFolder
 from .jobs.previews import PrepareToWatch
 from .jobs.refresh import Refresh, ScanDisks
-from .jobs.remove import RemoveFromCloud, RemoveHere, too_big_for_recycle_bin
+from .jobs.remove import RemoveHere, too_big_for_recycle_bin
 from .jobs.restore import Restore
 from .jobs.upload import UndoUpload, Upload
 from .jobs.verify import Check
@@ -366,7 +366,7 @@ class Api:
         _require_confirmation(confirmation)
         chosen = tuple(self._select(paths, state_filter, *IN_CLOUD))
         off_the_list = (chosen if state_filter else tuple(paths)) if take_off_list else ()
-        self._vault.worker.add(RemoveFromCloud(chosen, off_the_list))
+        self._vault.remove_from_cloud(chosen, off_the_list)
 
     @answers
     def take_off_list(self, paths: list[str]) -> None:

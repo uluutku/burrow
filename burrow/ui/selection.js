@@ -186,6 +186,11 @@ class Selection {
       : t("This cannot be undone.");
     const start = () => {
       const confirmation = typed();
+      if (!confirmation) {
+        field.focus();
+        field.select();
+        return;
+      }
       const takeOff = isAlsoHere && offTheList.checked;
       closeDialog();
       this.run("remove_from_cloud", confirmation, takeOff);

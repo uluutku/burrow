@@ -118,6 +118,18 @@ class RemoveFromCloud(Job):
     off_the_list: tuple[str, ...] = ()
 
     def run(self, work: Work) -> Message:
+        try:
+            return self._remove(work)
+        finally:
+            if not work.vault.is_closed:  # Otherwise it goes on at the next start.
+                state = work.vault.state
+                state.removing = tuple(p for p in state.removing if p not in self.paths)
+                state.removing_from_list = tuple(
+                    p for p in state.removing_from_list if p not in self.off_the_list
+                )
+                work.vault.save()
+
+    def _remove(self, work: Work) -> Message:
         vault = work.vault
         paths = {path for path in self.paths if path in vault.catalog.latest}
         if not paths:

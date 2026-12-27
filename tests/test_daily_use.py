@@ -4,7 +4,9 @@ import os
 
 import pytest
 
+from burrow.api import Api
 from burrow.jobs.upload import Uploader
+from burrow.paths import to_vault
 
 from .lab import KB, MB, PASSWORD, Lab, digest, write
 
@@ -102,3 +104,18 @@ def _vault(file: str) -> str:
     from burrow.paths import to_vault
 
     return to_vault(file)
+
+
+def test_a_confirmed_deletion_survives_closing(
+    lab: Lab, films: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = to_vault(films["film"])
+    monkeypatch.setattr(lab.vault.worker, "add", lambda *_, **__: None)  # Its turn never came.
+    lab.api.remove_from_cloud([chosen], "", "DELETE", False)
+    lab.app.close()
+    lab.app = lab.start_app()
+    lab.api = Api(lab.app)
+    lab.app.unlock(PASSWORD)
+    lab.wait()
+    assert lab.files_in_vault() == set(films.values()) - {films["film"]}
+    assert not lab.vault.state.removing

@@ -77,10 +77,6 @@ class Work:
     def is_cancelled(self) -> bool:
         return self._worker.is_cancelled
 
-    @property
-    def others_are_waiting(self) -> bool:
-        return self._worker.has_waiting
-
     def check_cancelled(self) -> None:
         if self._worker.is_cancelled:
             raise CancelledError
@@ -129,10 +125,6 @@ class Worker:
             if not (unless_waiting and job in self._waiting):
                 self._waiting.append(job)
                 self._changed.notify_all()
-
-    @property
-    def has_waiting(self) -> bool:
-        return bool(self._waiting)
 
     @property
     def is_busy(self) -> bool:
@@ -221,6 +213,7 @@ class Worker:
         except (CancelledError, NothingToReport):
             pass
         except BurrowError as error:
+            self._note(f"{job.name}: {error.message.text}")  # Without the names of files.
             problem = error.message
         except (OSError, MissingError) as error:
             self._note(f"{job.name}: {type(error).__name__} {str(error)[:80]}")

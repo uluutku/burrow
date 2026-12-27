@@ -81,11 +81,17 @@ class MakePreviews(Job):
         watching = work.vault.player.state
         if watching and self.kind == Kind.FRAMES:
             return True  # Asked for again when the film is closed.
-        if work.others_are_waiting or (watching and watching.is_preparing):
+        if self._others_are_waiting(work) or (watching and watching.is_preparing):
             work.vault.worker.add(self, unless_waiting=True)
             time.sleep(0.5)
             return True
         return False
+
+    @staticmethod
+    def _others_are_waiting(work: Work) -> bool:
+        """Frames wait for everything else. If they counted here, the two kinds of this job would
+        give way to each other for ever."""
+        return any(job != MakePreviews(Kind.FRAMES) for job in work.vault.worker.waiting())
 
     def _make(self, work: Work, key: str, path: str) -> bool:
         """False when it did not work for a reason that may be gone next time."""
@@ -116,7 +122,7 @@ class MakePreviews(Job):
         vault, probe = work.vault, work.vault.player.probe
 
         def should_stop() -> bool:
-            return work.is_cancelled or work.others_are_waiting or bool(vault.player.state)
+            return work.is_cancelled or self._others_are_waiting(work) or bool(vault.player.state)
 
         if self.kind == Kind.FRAMES and info:
             frames = probe.take_frames(source, info, should_stop) if info.duration else []

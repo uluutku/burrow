@@ -15,6 +15,7 @@ from .folders import Folders
 from .jobs.leftovers import LeftoverReport
 from .jobs.previews import MakePreviews
 from .jobs.refresh import Refresh
+from .jobs.remove import RemoveFromCloud
 from .jobs.upload import UndoUpload, Upload
 from .messages import BurrowError, Message
 from .notes import Notes
@@ -103,6 +104,8 @@ class OpenVault:
         self.worker.start()
         self.worker.add(UndoUpload() if self.state.cleanup_pending else Refresh())
         self._continue_uploads()
+        if self.state.removing:
+            self.worker.add(RemoveFromCloud(self.state.removing, self.state.removing_from_list))
         threading.Thread(target=self.changes.watch_folders, daemon=True).start()
 
     def _load_known(self) -> None:
@@ -111,6 +114,14 @@ class OpenVault:
             self.catalog.scan_disks(lambda *_, **__: None, lambda _: None)
         except Exception as error:  # noqa: BLE001 - Drive has the true list
             self.note(f"known list: {type(error).__name__}")
+
+    def remove_from_cloud(self, paths: tuple[str, ...], off_the_list: tuple[str, ...]) -> None:
+        """Noted first: a deletion that was confirmed must not be forgotten."""
+        state = self.state
+        state.removing = tuple(sorted({*state.removing, *paths}))
+        state.removing_from_list = tuple(sorted({*state.removing_from_list, *off_the_list}))
+        self.save()
+        self.worker.add(RemoveFromCloud(paths, off_the_list))
 
     def _continue_uploads(self) -> None:
         """Burrow or the computer was closed during an upload."""

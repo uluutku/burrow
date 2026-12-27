@@ -226,3 +226,18 @@ def test_running_film_keeps_the_vault_open(lab: Lab) -> None:
     assert playback._mpv
     playback._mpv.set("pause", True)
     assert eventually(lambda: lab.app.vault is None, 10)
+
+
+def test_pictures_that_are_missing_are_made_once(lab: Lab) -> None:
+    """Previews and frames are two jobs. They must not give way to each other for ever."""
+    for name in ("a", "b"):
+        _make_video(lab.path("films", f"{name}.mp4"), 8, "1M")
+    assert lab.upload(lab.path("films")) == "done"
+    vault = lab.vault
+    for kind in (Kind.PREVIEWS, Kind.FRAMES):
+        shutil.rmtree(vault.extras.path(kind))
+        for _, item in vault.repository.list_folder(f"extras/{kind}"):
+            vault.repository.storage.delete(item.id)
+    vault.request_previews()
+    lab.wait(30)
+    assert len(vault.extras.names(Kind.PREVIEWS)) == len(vault.extras.names(Kind.FRAMES)) == 2

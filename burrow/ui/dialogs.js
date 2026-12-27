@@ -48,8 +48,9 @@ export function checkbox(label, checked = false) {
 export function confirmationField() {
   const input = create("input", { type: "text", placeholder: t("DELETE") });
   const typed = () => {
-    const word = input.value.trim().toLocaleUpperCase(currentLanguage());
-    return word === t("DELETE") ? "DELETE" : "";
+    // The Turkish word is accepted from a keyboard without a dotted capital I too.
+    const plain = (word) => word.trim().toLocaleUpperCase(currentLanguage()).replaceAll("İ", "I");
+    return plain(input.value) === plain(t("DELETE")) ? "DELETE" : "";
   };
   return { input, typed };
 }

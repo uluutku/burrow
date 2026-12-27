@@ -54,6 +54,10 @@ class VaultState:
     upload_started: float = 0.0
     snapshots_before_upload: tuple[str, ...] = ()
 
+    # A deletion the user confirmed. It goes on at the next start if Burrow was closed before.
+    removing: tuple[str, ...] = ()
+    removing_from_list: tuple[str, ...] = ()
+
     # Snapshots whose pieces were compared by hash, with the day of the last check.
     verified: dict[str, str] = field(default_factory=dict)
     damaged_files: frozenset[str] = frozenset()
