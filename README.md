@@ -1,3 +1,5 @@
+<img src="burrow/ui/icon.svg" width="96" alt="">
+
 # Burrow
 
 Cold storage for your archive, in a cloud you do not have to trust.
