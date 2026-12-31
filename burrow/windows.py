@@ -1,5 +1,6 @@
 """The few things that only Windows itself can do or tell."""
 
+import contextlib
 import ctypes
 import msvcrt
 import re
@@ -9,9 +10,11 @@ import subprocess
 import winreg
 from collections.abc import Iterable
 from ctypes import wintypes
-from typing import IO, Any, cast
+from typing import IO, Any, NamedTuple, cast
 
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
+# For work that takes hours and must not slow down whoever uses the computer meanwhile.
+IN_BACKGROUND = NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _INVALID_HANDLE = wintypes.HANDLE(-1).value
@@ -40,6 +43,10 @@ class _ExtendedLimits(ctypes.Structure):
         ("PeakProcessMemoryUsed", ctypes.c_size_t),
         ("PeakJobMemoryUsed", ctypes.c_size_t),
     )
+
+
+class _RecycleBinInfo(ctypes.Structure):
+    _fields_ = (("size", wintypes.DWORD), ("bytes", ctypes.c_int64), ("items", ctypes.c_int64))
 
 
 class _FileIdDescriptor(ctypes.Structure):
@@ -123,6 +130,40 @@ _REMOVABLE, _FIXED, _REMOTE = 2, 3, 4
 
 def is_network_drive(path: str) -> bool:
     return _kernel32.GetDriveTypeW(path[:3]) == _REMOTE
+
+
+def is_fixed_drive(path: str) -> bool:
+    return _kernel32.GetDriveTypeW(path[:3]) == _FIXED
+
+
+class Disk(NamedTuple):
+    letter: str
+    label: str
+    total: int
+    free: int
+
+
+def fixed_disks() -> list[Disk]:
+    """The disks inside this computer, with their room."""
+    disks = []
+    label = ctypes.create_unicode_buffer(261)
+    for letter in local_disks():
+        root = f"{letter}:\\"
+        if not is_fixed_drive(root):
+            continue
+        label.value = ""
+        _kernel32.GetVolumeInformationW(root, label, len(label), None, None, None, None, 0)
+        with contextlib.suppress(OSError):
+            usage = shutil.disk_usage(root)
+            disks.append(Disk(letter, label.value, usage.total, usage.free))
+    return disks
+
+
+def recycle_bin_size(letter: str) -> int:
+    """How much lies in the recycle bin of a disk."""
+    info = _RecycleBinInfo(ctypes.sizeof(_RecycleBinInfo))
+    failed = ctypes.windll.shell32.SHQueryRecycleBinW(f"{letter}:\\", ctypes.byref(info))
+    return 0 if failed else info.bytes
 
 
 def disk_serial(letter: str) -> int | None:

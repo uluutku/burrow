@@ -59,6 +59,10 @@ list a file by name while its content is empty, so Burrow never takes "upload co
   at them. Moving over one shows eight moments of the video.
 - **Follows moved files.** Burrow finds files that were moved or renamed, asks, compares the whole
   content and corrects the record. Nothing is uploaded again.
+- **Makes room on your disks.** Click a disk in the sidebar and say how much you need. One list shows
+  what could go, from what costs you nothing (files that are safe in Drive) to what costs the most.
+- **Makes videos smaller.** H.264 videos become AV1 with the same picture size and sound. The new
+  file is played from start to end before it takes the place of the original.
 - **Waits by itself** when Drive is full, Google's daily limit is reached or the internet is gone.
 - **Cleans up.** Cancelling an upload deletes what had gone to Drive. A scan finds leftovers that no
   file needs, and can bring them back into a folder before you delete them.
@@ -116,10 +120,20 @@ and compare it with a folder here. Describe it in `%LOCALAPPDATA%\Burrow\setting
     "name": "Home server",
     "command": ["ssh", "server", "restic", "-r", "/backup", "find", "--json", "*"],
     "folder_there": "/srv/photos",
-    "folder_here": "P:\\photos"
+    "folder_here": "P:\\photos",
+    "health_command": ["ssh", "server", "backup-runs"]
   }
 }
 ```
+
+`health_command` is optional. It prints when the backup ran in the last week or so, and Burrow then
+shows whether last night went well and warns when a night was missed or failed:
+
+```json
+{"runs": [{"time": "2026-01-30T03:09:00", "ok": true}, {"time": "2026-01-31T03:09:00", "ok": false}]}
+```
+
+Burrow never starts or changes that backup. If there is no answer, that counts as a problem too.
 
 ## Development
 

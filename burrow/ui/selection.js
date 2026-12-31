@@ -4,6 +4,7 @@ import { app, ask, call } from "./app.js";
 import { checkbox, closeDialog, confirm, confirmationField, openDialog } from "./dialogs.js";
 import { $, create } from "./dom.js";
 import { clearSelection, countText, selectEverything, view } from "./files.js";
+import { openShrinking, shrinkOption } from "./shrinking.js";
 import { t } from "./text.js";
 
 let lastRequest = 0;
@@ -39,11 +40,13 @@ const explainChanged = (n) =>
   );
 
 class Selection {
-  constructor(paths, filter, { states, videos_in_cloud: videos }) {
+  constructor(paths, filter, { states, videos_in_cloud: videos, videos_here: videosHere, new_videos: newVideos }) {
     this.paths = paths;
     this.filter = filter;
     this.states = states;
     this.videos = videos;
+    this.videosHere = videosHere;
+    this.newVideos = newVideos;
     this.total = Object.values(states).reduce(
       (sum, state) => ({ size: sum.size + state.size, count: sum.count + state.count }),
       { size: 0, count: 0 },
@@ -87,6 +90,12 @@ class Selection {
         () => this.run("check"),
         "Compares the hashes of the pieces in Drive. Downloads no files.",
       ],
+      [
+        this.videosHere,
+        "Make smaller",
+        () => openShrinking(this.paths, this.filter, clearSelection),
+        "Videos in a newer format take less room and look the same.",
+      ],
       [this.count("both"), "Delete here", () => this.removeHere()],
       [
         this.count("local"),
@@ -106,9 +115,18 @@ class Selection {
 
   upload() {
     const changed = this.count("changed");
-    const start = () => this.run("upload");
-    if (changed) confirm(t("Upload"), explainChanged(changed), t("Upload"), start);
-    else start();
+    if (!changed && !this.newVideos) {
+      this.run("upload");
+      return;
+    }
+    const option = shrinkOption(() => call("plan_shrinking", this.paths, this.filter, true));
+    confirm(
+      t("Upload"),
+      changed ? explainChanged(changed) : "",
+      t("Upload"),
+      () => this.run("upload", option.isChosen()),
+      this.newVideos ? option.elements : [],
+    );
   }
 
   async restore(count, onlyInCloud) {
@@ -212,10 +230,11 @@ class Selection {
 export async function addFiles(isFolder) {
   const question = await call("choose_for_upload", isFolder);
   app.update();
-  if (!question?.moved && !question?.changed) return;
+  if (!question?.moved && !question?.changed && !question?.videos) return;
+  const option = shrinkOption(() => call("plan_shrinking_of_chosen"));
   const start = (recordMoves) => async () => {
     closeDialog();
-    await call("confirm_upload", recordMoves);
+    await call("confirm_upload", recordMoves, option.isChosen());
     app.update();
   };
   const texts = [];
@@ -234,5 +253,5 @@ export async function addFiles(isFolder) {
   }
   if (question.changed) texts.push(explainChanged(question.changed));
   const title = question.moved ? t("These files are in the vault already") : t("Upload");
-  openDialog(title, texts.join(" "), [], buttons);
+  openDialog(title, texts.join(" "), question.videos ? option.elements : [], buttons);
 }

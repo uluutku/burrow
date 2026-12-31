@@ -4,6 +4,7 @@
 //   {name}                    as it is
 //   {free:size}               bytes, as "1.2 GB"
 //   {count:file|files}        a number and the fitting word
+//   {time:when}               a point in time, as "tonight at 03:09"
 //   {reason:text}             a text that is translated too
 //   {left:optional: %n left.} only when the number is not zero
 
@@ -36,6 +37,7 @@ function show(value, format) {
   if (format === undefined) return typeof value === "number" ? count(value) : value;
   if (format === "size") return size(value);
   if (format === "text") return t(value);
+  if (format === "when") return when(value);
   if (format.startsWith("optional:")) {
     return value ? format.slice("optional:".length).replace("%n", count(value)) : "";
   }
@@ -62,6 +64,19 @@ export const percent = (share) =>
   Math.min(1, share).toLocaleString(locale, { style: "percent", roundingMode: "floor" });
 
 export const date = (text) => new Date(text).toLocaleDateString(locale);
+
+const FIRST_LIGHT = 6;
+
+/** "tonight at 03:09": the day in words as long as it is a recent one. */
+export function when(text) {
+  const moment = new Date(text);
+  const time = moment.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const midnight = (day) => new Date(day).setHours(0, 0, 0, 0);
+  const daysAgo = Math.round((midnight(Date.now()) - midnight(moment)) / 86_400_000);
+  if (daysAgo === 1) return t("yesterday at {time}", { time });
+  if (daysAgo) return t("on {date} at {time}", { date: date(moment), time });
+  return moment.getHours() < FIRST_LIGHT ? t("tonight at {time}", { time }) : t("today at {time}", { time });
+}
 
 /** "about how long", in the largest unit that makes sense */
 export function duration(seconds) {

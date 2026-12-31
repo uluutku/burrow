@@ -32,6 +32,9 @@ So no piece is ever downloaded to be checked. Hashes of verified objects are kep
 | `player/` | Streams videos out of the vault to mpv |
 | `catalog.py`, `file_tree.py` | The list of files, compared with this computer |
 | `changes.py`, `finder.py` | Notices moved, new and changed files, and prepares the questions |
+| `room.py`, `program_files.py` | Finds what could make room on a disk. Changes nothing itself |
+| `video_rules.py`, `shrink_plan.py`, `encoder.py` | Which videos can get smaller, and ffmpeg |
+| `backup_health.py` | Asks whether the backup of another computer ran |
 | `worker.py` | The queue of jobs: progress, cancelling, results |
 | `open_vault.py` | Everything that exists only while the vault is unlocked |
 | `application.py`, `api.py` | Unlocking and setup, and the methods the page can call |
@@ -66,6 +69,42 @@ of the vault, encrypted with the password.
   memory holds the opened picture.
 - **Costs do not grow with file size** where that can be avoided. A check of 100 GB transfers about
   1 MB, and a million small files are handled in lists, not one by one.
+
+## Making a video smaller
+
+`jobs/shrink.py` replaces an original, so it assumes that anything can go wrong at any moment:
+
+1. **Only own files.** Links, files with a second name, network drives and files that a cloud service
+   only shows are refused. So is a file whose size or time differs from what the user agreed to.
+2. **The rules** in `video_rules.py` leave alone what would lose something or hardly gain: VR, HDR,
+   turned or interlaced pictures, extra tracks, and HEVC, VP9 or AV1.
+3. **The new file is made elsewhere**, in `Burrow-temporary` on another disk if there is one. ffmpeg
+   stops at the first damaged part of the original. Encoding ends early once less than 10% would be
+   saved, and the video is not offered again.
+4. **It is checked**: codec, picture size, length, sound tracks, and then it is played to the end.
+5. **It is copied beside the original**, flushed to the disk and read back to compare its SHA-256.
+6. **The original is looked at once more**, and `os.replace` swaps the two in one step.
+
+The new file keeps the whole name. With another ending, there would be a moment with two files or
+none, and the record in Drive would need a move. For this reason only `.mp4`, `.m4v` and `.mkv` are
+converted, because these can hold AV1.
+
+**A video that is in Drive** becomes a new version of the same file. It is noted in
+`VaultState.unfinished` before step 6, so a crash cannot leave Drive with the old version unnoticed.
+Then the ordinary upload follows, which deletes the old version only after the new one is verified.
+Until then the original can still be downloaded. A file marked as changed is not converted, because
+the user first has to say which version is right.
+
+`VaultState.shrinking` holds what the user agreed to. At the next start, the job goes on with the
+videos that are left. `tests/crash.py` ends the process at each of these steps.
+
+## Making room
+
+The search runs beside the queue, so it works during a long upload. The page only sends back the ids
+of the items it was shown. `make_room` then adds ordinary jobs: `RemoveHere` for files that are in
+Drive, `ShrinkVideos`, and for folders `Upload` followed by `RemoveHere`, which makes its own proof.
+Only files that were there during the search are deleted. If Burrow is closed before the last step,
+the upload goes on at the next start and the files here simply stay.
 
 ## Playing a video
 

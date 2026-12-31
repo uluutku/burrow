@@ -1,11 +1,12 @@
 """What the page can call. Every method returns JSON; a problem comes back as ``{"error": ...}``."""
 
 import base64
+import contextlib
 import functools
 import os
 import re
 import subprocess
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict
 from typing import Any, Concatenate
 
@@ -35,12 +36,17 @@ from .other_backup import read_other_backup
 from .paths import files_below, is_disk_connected, is_video, to_vault, to_windows
 from .player.player import WindowTexts
 from .recovery import make_code
+from .room import RoomSearch, make_room
+from .shrink_plan import plan_shrinking
+from .video_rules import may_be_convertible
 
 type Json = dict[str, Any]
 
 _CONTENT_KEY = re.compile(r"[0-9a-f]{32}")
 _MOST_PREVIEWS_AT_ONCE = 60
 CONFIRMATION_WORD = "DELETE"
+# A file that changed after its upload is not among them: the user has to look at it first.
+_MAY_GET_SMALLER = (FileState.LOCAL, FileState.BOTH)
 
 
 def answers[**P](
@@ -57,6 +63,11 @@ def answers[**P](
             return {"error": error.message.to_json()}
 
     return call
+
+
+def _sum_up_oversized(sizes: Mapping[str, int]) -> Json:
+    oversized = too_big_for_recycle_bin(sizes)
+    return {"count": len(oversized), "size": sum(sizes[path] for path in oversized)}
 
 
 class Api:
@@ -95,7 +106,7 @@ class Api:
             return state
         worker, film = vault.worker, vault.player.state
         job, step = worker.current, worker.step
-        other_backup = app.settings.other_backup
+        other_backup, health = app.settings.other_backup, app.backup_watch.health
         return {
             **state,
             "account": vault.state.account,
@@ -113,6 +124,7 @@ class Api:
             "film": film.to_json() if film else None,
             "preferences": asdict(vault.preferences),
             "other_backup": other_backup.name if other_backup else None,
+            "backup_health": health.to_json() if health else None,
             "leftovers": vault.leftovers.to_json() if vault.leftovers else None,
         }
 
@@ -190,7 +202,16 @@ class Api:
             for path in self._select(paths, state_filter, *ONLY_IN_CLOUD)
             if path in vault.catalog.content_keys
         ]
-        return {"states": states, "videos_in_cloud": len(videos)}
+        new_videos, saved_videos = (
+            sum(map(may_be_convertible, self._select(paths, state_filter, state)))
+            for state in _MAY_GET_SMALLER
+        )
+        return {
+            "states": states,
+            "videos_in_cloud": len(videos),
+            "videos_here": new_videos + saved_videos,
+            "new_videos": new_videos,
+        }
 
     @answers
     def refresh(self) -> None:
@@ -201,6 +222,7 @@ class Api:
         self._app.require_vault()
         backup = self._app.settings.other_backup
         if backup:
+            self._app.backup_watch.check_soon()
             self._app.other_backup = read_other_backup(backup)
 
     @answers
@@ -239,11 +261,27 @@ class Api:
             raise BurrowError("Choose a network folder by its drive letter, for example M:.")
         moves, changed = self._compare_chosen(chosen)
         self._chosen = chosen, moves
-        if not moves and not changed:
+        videos = len(self._new_videos())
+        if not moves and not changed and not videos:
             self._add_sources()
             return {}
         old_folder = to_windows(group_moves(dict(moves))[0].old_folder) if moves else ""
-        return {"changed": changed, "moved": len(moves), "old_folder": old_folder}
+        return {
+            "changed": changed,
+            "moved": len(moves),
+            "old_folder": old_folder,
+            "videos": videos,
+        }
+
+    def _new_videos(self) -> list[str]:
+        """Videos among the chosen files that are not in Drive, neither here nor from elsewhere."""
+        chosen, moves = self._chosen
+        moved, latest = {file for _, file in moves}, self._vault.catalog.latest
+        return [
+            file
+            for file in files_below(chosen)
+            if may_be_convertible(file) and file not in moved and to_vault(file) not in latest
+        ]
 
     def _compare_chosen(self, chosen: Sequence[str]) -> tuple[Moves, int]:
         catalog = self._vault.catalog
@@ -273,10 +311,12 @@ class Api:
         return moves, changed
 
     @answers
-    def confirm_upload(self, record_moves: bool) -> None:
+    def confirm_upload(self, record_moves: bool, make_smaller: bool = False) -> None:
         _, moves = self._chosen
         if record_moves and moves:
             self._vault.worker.add(RecordMoves(moves))
+        if make_smaller:
+            self._shrink_as_planned(then_upload=self._chosen[0])
         self._add_sources()
 
     def _add_sources(self) -> None:
@@ -294,9 +334,11 @@ class Api:
         vault.worker.add(Upload(tuple(chosen)))
 
     @answers
-    def upload(self, paths: list[str], state_filter: str) -> None:
+    def upload(self, paths: list[str], state_filter: str, make_smaller: bool = False) -> None:
         states = (FileState.LOCAL, FileState.CHANGED, FileState.BOTH)
         files = tuple(map(to_windows, self._select(paths, state_filter, *states)))
+        if make_smaller:
+            self._shrink_as_planned(then_upload=files)
         self._vault.worker.add(Upload(files))
 
     @answers
@@ -314,6 +356,81 @@ class Api:
     @answers
     def cancel(self) -> None:
         self._vault.worker.cancel()
+
+    # ---------------------------------------------------------------- making videos smaller
+
+    @answers
+    def plan_shrinking(self, paths: list[str], state_filter: str, only_new: bool) -> Json:
+        """What would get smaller among the selected videos. Nothing is changed yet."""
+        states = (FileState.LOCAL,) if only_new else _MAY_GET_SMALLER
+        return self._plan(map(to_windows, self._select(paths, state_filter, *states)))
+
+    @answers
+    def plan_shrinking_of_chosen(self) -> Json:
+        """The same for files that were chosen for an upload."""
+        return self._plan(self._new_videos())
+
+    def _plan(self, files: Iterable[str]) -> Json:
+        vault = self._vault
+        plan = plan_shrinking(files, vault.encoder, vault.notes.incompressible)
+        vault.shrink_plan = plan
+        in_drive = sum(to_vault(file) in vault.catalog.latest for file in plan.videos)
+        return {**plan.to_json(), "in_drive": in_drive}
+
+    def _shrink_as_planned(self, then_upload: Collection[str] = ()) -> None:
+        self._vault.make_smaller(self._vault.shrink_plan.videos, then_upload)
+
+    @answers
+    def shrink(self) -> None:
+        self._shrink_as_planned()
+
+    # ---------------------------------------------------------------- room on the disks
+
+    @answers
+    def get_disks(self) -> Json:
+        self._app.require_vault()
+        return {"disks": [disk._asdict() for disk in windows.fixed_disks()]}
+
+    @answers
+    def look_for_room(self, letter: str) -> None:
+        vault = self._vault
+        if not vault.catalog.is_loaded:
+            raise BurrowError("The list is still being read. Try again in a moment.")
+        self.stop_looking_for_room()
+        vault.room = RoomSearch(vault, letter)
+
+    @answers
+    def get_room(self) -> Json:
+        room = self._vault.room
+        return room.to_json() if room else {}
+
+    @answers
+    def stop_looking_for_room(self) -> None:
+        room = self._vault.room
+        if room:
+            room.stop()
+
+    @answers
+    def count_oversized_in_room(self, ids: list[str]) -> Json:
+        room = self._vault.room
+        sizes = {}
+        for item in room.chosen(ids) if room else ():
+            for file in item.files:
+                with contextlib.suppress(OSError):  # Deleted since the search.
+                    sizes[to_vault(file)] = os.path.getsize(file)
+        return _sum_up_oversized(sizes)
+
+    @answers
+    def make_room(self, ids: list[str], delete_oversized: bool) -> None:
+        vault = self._vault
+        if vault.room:
+            make_room(vault, vault.room.chosen(ids), delete_oversized=delete_oversized)
+
+    @answers
+    def open_room_folder(self, item_id: str) -> None:
+        room = self._vault.room
+        for item in room.chosen([item_id]) if room else ():
+            subprocess.Popen(["explorer", item.folder])
 
     # ---------------------------------------------------------------- other jobs
 
@@ -347,12 +464,9 @@ class Api:
     @answers
     def count_oversized(self, paths: list[str], state_filter: str) -> Json:
         """Which of these files are too big for the recycle bin?"""
-        vault = self._vault
-        oversized = too_big_for_recycle_bin(
-            vault, self._select(paths, state_filter, FileState.BOTH)
-        )
-        size = sum(vault.catalog.latest[path].size for path in oversized)
-        return {"count": len(oversized), "size": size}
+        latest = self._vault.catalog.latest
+        chosen = self._select(paths, state_filter, FileState.BOTH)
+        return _sum_up_oversized({path: latest[path].size for path in chosen})
 
     @answers
     def remove_here(self, paths: list[str], state_filter: str, delete_oversized: bool) -> None:

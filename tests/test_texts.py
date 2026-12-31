@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from burrow.jobs.shrink import Refusal
+from burrow.video_rules import WhyNot
+
 _PACKAGE = Path(__file__).parent.parent / "burrow"
 _UI = _PACKAGE / "ui"
 _PLACEHOLDER = re.compile(r"\{(\w+)(?::([^}]*))?\}")
@@ -40,6 +43,11 @@ def _python_texts() -> Iterator[str]:
                 names = [getattr(target, "id", "") for target in node.targets]
                 if any(name.startswith("_CHANGED_") for name in names):
                     yield str(node.value.value)
+    for reasons in (WhyNot, Refusal):
+        yield from map(str, reasons)
+
+
+_JS_CONSTANT = re.compile(r"^const [A-Z_]+ =\s+(\".*?);$", re.MULTILINE | re.DOTALL)
 
 
 def _join_js(source: str) -> str:
@@ -51,6 +59,7 @@ def _page_texts() -> Iterator[str]:
     for path in _UI.glob("*.js"):
         source = path.read_text(encoding="utf-8")
         yield from map(_join_js, _JS_CALL.findall(source))
+        yield from map(_join_js, _JS_CONSTANT.findall(source))
         for table in _JS_TABLE.findall(source):
             for text in map(_join_js, _JS_JOINED.findall(table)):
                 if re.match(r"[A-Z].*[a-z]", text) and "<" not in text:
@@ -72,7 +81,7 @@ _TABLE = json.loads((_UI / "tr.json").read_text(encoding="utf-8"))
 def _placeholders(text: str) -> list[tuple[str, str]]:
     kinds = []
     for name, form in _PLACEHOLDER.findall(text):
-        is_kind = form in ("", "size", "text")
+        is_kind = form in ("", "size", "text", "when")
         kinds.append((name, form if is_kind else "words"))
     return sorted(set(kinds))
 

@@ -17,6 +17,8 @@ class OtherBackup:
     # Where the backed up folder lies on the other computer, and how this one sees it.
     folder_there: str
     folder_here: str
+    # Optional. Prints when the backup ran lately; backup_health.py says how.
+    health_command: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -31,7 +33,11 @@ class Settings:
             stored: dict[str, Any] = json.loads(read_bytes(path))
             other = stored.get("other_backup")
             if other:
-                other = OtherBackup(**{**other, "command": tuple(other["command"])})
+                commands = {
+                    "command": tuple(other["command"]),
+                    "health_command": tuple(other.get("health_command", ())),
+                }
+                other = OtherBackup(**{**other, **commands})
             return cls(stored.get("language", ""), other)
         except (OSError, ValueError, TypeError, KeyError):
             return cls()

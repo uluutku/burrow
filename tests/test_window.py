@@ -10,7 +10,9 @@ from typing import Any
 import pytest
 import webview
 
+from burrow import room
 from burrow.__main__ import create_window
+from burrow.room import DiskContent, RoomSearch
 
 from .lab import MB, PASSWORD, Lab, write
 
@@ -115,5 +117,35 @@ def test_from_the_first_start_to_a_deleted_file(
         page.click("Lock")
         page.wait_for("!document.querySelector('#lock-screen').hidden")
         assert page.text("#files") == ""
+
+    _run(window, use)
+
+
+def test_room_from_the_sidebar(
+    lab: Lab, window: webview.Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(room, "_SMALLEST_ITEM", 1)
+    monkeypatch.setattr(room, "find_program_files", lambda *_: iter(()))
+    monkeypatch.setattr(
+        RoomSearch, "_look_through_disk", lambda _: DiskContent(lab.path("nothing"), lambda _: None)
+    )
+    saved = write(lab.path("saved", "a.bin"), 3 * MB)
+    lab.upload(lab.path("saved"))
+    lab.refresh()
+
+    def use(page: Page) -> None:
+        letter = saved[0].upper()
+        page.wait_for("document.querySelector('#disks button')")
+        page.evaluate(f"document.querySelector('#disks button[title*=\"{letter}:\"]').click()")
+        page.wait_for("document.querySelector('.room-row')")
+        assert "3 MB" in page.text(".room-sum b")
+        page.click("Go on")
+        page.wait_for("document.querySelector('dialog ol')")
+        assert os.path.exists(saved)
+        page.click("Start")
+        page.wait_for(
+            "document.querySelector('#notice span').innerText.includes('recycle bin')", 60
+        )
+        assert not os.path.exists(saved)
 
     _run(window, use)

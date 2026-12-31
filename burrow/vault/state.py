@@ -54,6 +54,10 @@ class VaultState:
     upload_started: float = 0.0
     snapshots_before_upload: tuple[str, ...] = ()
 
+    # Videos the user agreed to replace with a smaller version, with the size and time they had
+    # then. What is still listed at the next start goes on.
+    shrinking: dict[str, tuple[int, int]] = field(default_factory=dict)
+
     # A deletion the user confirmed. It goes on at the next start if Burrow was closed before.
     removing: tuple[str, ...] = ()
     removing_from_list: tuple[str, ...] = ()
@@ -84,6 +88,9 @@ class VaultState:
             name: tuple(value) if isinstance(value, list) else value
             for name, value in data.items()
             if name in known
+        }
+        values["shrinking"] = {
+            file: (size, time) for file, (size, time) in data.get("shrinking", {}).items()
         }
         values["damaged_files"] = frozenset(data.get("damaged_files", ()))
         values["keys"] = VaultKeys(**data["keys"])

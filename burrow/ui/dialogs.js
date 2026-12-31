@@ -44,6 +44,9 @@ export function checkbox(label, checked = false) {
   return { input, element };
 }
 
+/** A line whose text is filled in later. */
+export const smallText = (textContent = "") => create("div", { className: "small", textContent });
+
 /** The user types the word in their language; Python always gets the English one. */
 export function confirmationField() {
   const input = create("input", { type: "text", placeholder: t("DELETE") });

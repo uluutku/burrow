@@ -2,12 +2,13 @@
 
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
 from .catalog import Catalog
 from .changes import Changes
+from .encoder import Encoder
 from .engine.engine import Engine
 from .file_ids import FileIds
 from .file_tree import FileState
@@ -16,11 +17,14 @@ from .jobs.leftovers import LeftoverReport
 from .jobs.previews import MakePreviews
 from .jobs.refresh import Refresh
 from .jobs.remove import RemoveFromCloud
+from .jobs.shrink import ShrinkVideos
 from .jobs.upload import UndoUpload, Upload
 from .messages import BurrowError, Message
 from .notes import Notes
 from .paths import is_disk_connected, name_of, to_vault, to_windows
 from .player.player import Player, Video, WindowTexts
+from .room import RoomSearch
+from .shrink_plan import Fingerprint, ShrinkPlan
 from .upload_progress import UploadProgress
 from .vault.extras import Extras, Kind
 from .vault.key_file import PasswordKey, write_key_file
@@ -80,6 +84,7 @@ class OpenVault:
         self.file_ids = FileIds(self.extras)
         self.notes = Notes(self.extras)
         self.catalog = Catalog(state, self.repository, self.extras, sealer, self.notes)
+        self.encoder = Encoder(folders.programs)
         self.player = Player(
             *(folders.programs, self.repository, self.buffer_folder),
             state.preferences.buffer_gb * _GB,
@@ -95,6 +100,9 @@ class OpenVault:
         self.upload_detail: Message | None = None
         self.new_records_can_be_undone = False
         self.leftovers: LeftoverReport | None = None
+        # What the page showed last, so that an answer can only mean that.
+        self.shrink_plan = ShrinkPlan()
+        self.room: RoomSearch | None = None
 
     def start(self) -> None:
         """Shows what was known last time at once, then asks Drive."""
@@ -103,6 +111,8 @@ class OpenVault:
         known.join(3)
         self.worker.start()
         self.worker.add(UndoUpload() if self.state.cleanup_pending else Refresh())
+        if self.state.shrinking:  # Before the uploads, which may be waiting for the new files.
+            self.worker.add(ShrinkVideos(tuple(self.state.shrinking)))
         self._continue_uploads()
         if self.state.removing:
             self.worker.add(RemoveFromCloud(self.state.removing, self.state.removing_from_list))
@@ -122,6 +132,21 @@ class OpenVault:
         state.removing_from_list = tuple(sorted({*state.removing_from_list, *off_the_list}))
         self.save()
         self.worker.add(RemoveFromCloud(paths, off_the_list))
+
+    def make_smaller(
+        self, videos: Mapping[str, Fingerprint], then_upload: Collection[str] = ()
+    ) -> None:
+        """Both are noted first: this can take days, and Burrow may be closed meanwhile."""
+        if videos:
+            self.state.shrinking = {**self.state.shrinking, **videos}
+            self.state.unfinished = tuple(sorted({*self.state.unfinished, *then_upload}))
+            self.save()
+            self.worker.add(ShrinkVideos(tuple(videos)))
+
+    def forget_shrinking(self, files: Collection[str]) -> None:
+        left = {file: seen for file, seen in self.state.shrinking.items() if file not in files}
+        self.state.shrinking = left
+        self.save()
 
     def _continue_uploads(self) -> None:
         """Burrow or the computer was closed during an upload."""

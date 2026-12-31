@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 
 from . import legacy, setup
+from .backup_health import BackupWatch
 from .file_tree import FileTree
 from .folders import Folders
 from .messages import BurrowError
@@ -41,6 +42,7 @@ class Application:
         self.settings = Settings.load(folders.settings)
         self.vault: OpenVault | None = None
         self.other_backup: FileTree | None = None
+        self.backup_watch = BackupWatch()
         self._make_storage = make_storage
         self._legacy_key_file = legacy_key_file
         self._overrides = overrides or Overrides()
@@ -209,6 +211,7 @@ class Application:
                 keep_awake(is_needed)
             if not vault:
                 continue
+            self.backup_watch.check_if_due(self.settings.other_backup)
             if not vault.worker.is_paused:
                 vault.upload_progress.sample()
             self._note_film(vault)

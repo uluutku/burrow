@@ -56,7 +56,9 @@ const OBSTACLES = {
   offline: "Drive cannot be reached. This goes on by itself once you are online.",
 };
 
-function describeStep({ total, done, unit, seconds }) {
+const TIME_TO_MEASURE = 60;
+
+function describeStep({ total, done, unit, seconds }, isLong = false) {
   const parts = [];
   if (unit === "bytes") {
     if (total) parts.push(`${size(done)} / ${size(total)}`);
@@ -65,7 +67,10 @@ function describeStep({ total, done, unit, seconds }) {
   } else if (done) {
     parts.push(count(done));
   }
-  if (seconds > 3) parts.push(t("for {time}", { time: duration(seconds) }));
+  // Hours are counted down instead of up.
+  if (isLong && done && seconds > TIME_TO_MEASURE) {
+    parts.push(t("about {time} left", { time: duration((seconds * (total - done)) / done) }));
+  } else if (seconds > 3) parts.push(t("for {time}", { time: duration(seconds) }));
   return parts.join(" · ");
 }
 
@@ -107,7 +112,7 @@ export function drawJob(state) {
   $("#job-status").textContent = isUpload
     ? describeUpload(upload, step, isPaused)
     : step
-      ? describeStep(step)
+      ? describeStep(step, job === "shrink")
       : "";
 
   const amount = (bytes) => `${size(bytes)} · ${percent(bytes / upload.total)}`;

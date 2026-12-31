@@ -11,6 +11,7 @@ from typing import Any
 
 from burrow.api import Api
 from burrow.application import Application
+from burrow.encoder import OnProgress
 from burrow.file_tree import FileState
 from burrow.folders import Folders
 from burrow.open_vault import OpenVault, Overrides
@@ -69,6 +70,10 @@ class Lab:
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.root, *parts)
+
+    def temporary_folder(self, letter: str) -> str:
+        """Takes the place of a folder at the top of each disk."""
+        return self.path("temporary", letter)
 
     # ---------------------------------------------------------------- the app
 
@@ -165,8 +170,16 @@ class Lab:
         return self.wait()
 
     def upload(self, *paths: str) -> str | None:
-        """Adds folders or files; nothing is asked."""
-        return self.after(lambda: self.api._check_chosen(list(paths)))
+        """Adds folders or files. Videos go up as they are."""
+
+        def add() -> dict[str, Any]:
+            question = self.api._check_chosen(list(paths))
+            has_to_choose = question.get("moved") or question.get("changed")
+            if question.get("videos") and not has_to_choose:
+                return self.api.confirm_upload(False)
+            return question
+
+        return self.after(add)
 
     def refresh(self) -> str | None:
         return self.after(self.api.refresh)
@@ -193,6 +206,22 @@ class Lab:
             yield seen
         finally:
             Work.step = original  # type: ignore[method-assign]
+
+    @contextmanager
+    def while_encoding(self, action: Callable[[], object]) -> Iterator[None]:
+        """Does something as soon as ffmpeg has begun to make a video smaller."""
+        encoder = self.vault.encoder
+        original = encoder.make_smaller
+
+        def make_smaller(source: str, target: str, on_progress: OnProgress) -> bool:
+            action()
+            return original(source, target, on_progress)
+
+        encoder.make_smaller = make_smaller  # type: ignore[method-assign]
+        try:
+            yield
+        finally:
+            encoder.make_smaller = original  # type: ignore[method-assign]
 
     # ---------------------------------------------------------------- what the user sees
 

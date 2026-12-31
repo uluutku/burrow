@@ -13,11 +13,13 @@ from dataclasses import dataclass
 from .paths import folder_of, name_of, to_vault
 
 BUFFER_FOLDER_NAME = "Burrow-buffer"
+# Where a smaller video grows before it is checked and copied next to the old one.
+TEMPORARY_FOLDER_NAME = "Burrow-temporary"
 
 _SKIPPED_FOLDERS = {
     *("windows", "windows.old", "$windows.~bt", "program files", "program files (x86)"),
     *("programdata", "appdata", "system volume information", "$recycle.bin", "recovery"),
-    *("node_modules", ".git", BUFFER_FOLDER_NAME.lower()),
+    *("node_modules", ".git", BUFFER_FOLDER_NAME.lower(), TEMPORARY_FOLDER_NAME.lower()),
 }
 # So many files can have the same name and size (think of empty ones) that only some are compared.
 _MOST_CANDIDATES = 200

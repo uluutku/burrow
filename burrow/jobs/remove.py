@@ -3,7 +3,7 @@
 import fnmatch
 import os
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
@@ -47,7 +47,9 @@ class RemoveHere(Job):
             work,
             [p for p in paths if is_here(p) and not windows.is_network_drive(to_windows(p))],
         )
-        oversized = too_big_for_recycle_bin(work.vault, result.good)
+        oversized = too_big_for_recycle_bin(
+            {path: work.vault.catalog.latest[path].size for path in result.good}
+        )
         fitting = [path for path in result.good if path not in oversized]
         recycled = deleted = 0
         work.step("Moving to the recycle bin", total=len(fitting), unit="files")
@@ -94,18 +96,17 @@ def scan_disks_after_removal(work: Work) -> None:
     work.vault.catalog.scan_disks(lambda *_, **__: None, lambda _: None)
 
 
-def too_big_for_recycle_bin(vault: "OpenVault", paths: Iterable[str]) -> set[str]:
-    """Windows would delete these for good without a word."""
+def too_big_for_recycle_bin(sizes: Mapping[str, int]) -> set[str]:
+    """Windows would delete these for good without a word. The keys are vault paths."""
     by_disk: dict[str, list[str]] = {}
-    for path in paths:
+    for path in sizes:
         by_disk.setdefault(path[1], []).append(path)
-    latest = vault.catalog.latest
     oversized = set()
     for letter, files in by_disk.items():
         room = windows.recycle_bin_capacity(letter)
-        for path in sorted(files, key=lambda path: latest[path].size):
-            room -= latest[path].size
-            if room < 0 and latest[path].size:
+        for path in sorted(files, key=lambda path: sizes[path]):
+            room -= sizes[path]
+            if room < 0 and sizes[path]:
                 oversized.add(path)
     return oversized
 

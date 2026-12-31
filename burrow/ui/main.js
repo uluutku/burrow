@@ -6,7 +6,9 @@ import { $ } from "./dom.js";
 import { clearSelection, draw, resetView, view } from "./files.js";
 import { drawLockScreen, setUpLockScreen } from "./lock_screen.js";
 import { forgetPictures } from "./pictures.js";
+import { drawHealth } from "./health.js";
 import { drawQuestions } from "./questions.js";
+import { drawDisks } from "./room.js";
 import { addFiles } from "./selection.js";
 import { say, translatePage, useLanguage } from "./text.js";
 import { drawFilm, drawJob, setUpWork } from "./work.js";
@@ -34,6 +36,8 @@ app.update = async () => {
     shownRevision = state.revision;
     await draw();
   }
+  drawHealth(state.backup_health, !view.isVault);
+  drawDisks();
   drawFilm(state.film);
   drawJob(state);
   if (state.result && state.result.time !== shownResult) {
@@ -81,6 +85,7 @@ async function openTab(name) {
   $("#search").value = "";
   view.selected.clear();
   showTab(name);
+  drawHealth(app.state.backup_health, !view.isVault);
   await draw();
   if (name === "other") await loadOtherBackup();
 }

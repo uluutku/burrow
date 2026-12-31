@@ -27,6 +27,8 @@ class Notes:
         self.declined: frozenset[str] = frozenset(noted.get("declined", ()))
         # Files whose content was compared after only their time had changed.
         self.compared_times: dict[str, int] = noted.get("compared_times", {})
+        # Videos that did not get smaller although it was tried, with the size they had.
+        self.incompressible: dict[str, int] = noted.get("incompressible", {})
         # What the last search did not find, on which disks, and when that was.
         self._not_found: frozenset[str] = frozenset(noted.get("not_found", ()))
         self._searched_disks: frozenset[int] = frozenset(noted.get("searched_disks", ()))
@@ -37,6 +39,7 @@ class Notes:
             "removed": sorted(self.removed),
             "declined": sorted(self.declined),
             "compared_times": self.compared_times,
+            "incompressible": self.incompressible,
             "not_found": sorted(self._not_found),
             "searched_disks": sorted(self._searched_disks),
             "searched_at": self._searched_at,
@@ -56,6 +59,11 @@ class Notes:
     def add_compared_times(self, times: dict[str, int]) -> None:
         with self._lock:
             self.compared_times = self.compared_times | times
+            self._save()
+
+    def add_incompressible(self, file: str, size: int) -> None:
+        with self._lock:
+            self.incompressible = self.incompressible | {file: size}
             self._save()
 
     @property

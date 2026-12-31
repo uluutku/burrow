@@ -10,6 +10,8 @@ VIDEO_EXTENSIONS = (
     *(".mpg", ".mpeg", ".flv", ".3gp", ".vob"),
 )
 IGNORED_NAMES = ("Thumbs.db", "desktop.ini", ".DS_Store")
+# Ends the name of a copy that Burrow has not finished yet.
+UNFINISHED = ".burrow-new"
 
 _FROM_WINDOWS = re.compile(r"/[A-Z]/")
 _SYSTEM_FOLDER = re.compile(
@@ -53,7 +55,7 @@ def is_video(path: str) -> bool:
 
 
 def files_below(paths: Iterable[str]) -> Iterable[str]:
-    """Every file in these Windows files and folders, without the ones Windows makes itself."""
+    """Every file in these Windows files and folders, without the ones Windows or Burrow made."""
     for path in paths:
         if os.path.isfile(path):
             candidates: Iterable[str] = [path]
@@ -62,7 +64,8 @@ def files_below(paths: Iterable[str]) -> Iterable[str]:
                 os.path.join(folder, name) for folder, _, names in os.walk(path) for name in names
             )
         for candidate in candidates:
-            if os.path.basename(candidate) not in IGNORED_NAMES:
+            name = os.path.basename(candidate)
+            if name not in IGNORED_NAMES and not name.endswith(UNFINISHED):
                 yield os.path.abspath(candidate)
 
 
