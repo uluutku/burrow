@@ -108,6 +108,7 @@ svg {
 .place i { width: 8px; height: 15px; border: 1.5px solid var(--absent); border-radius: 3px; }
 .place .here { border-color: var(--here); background: var(--here); }
 .place .cloud { border-color: var(--cloud); background: var(--cloud); }
+.place .small { align-self: end; height: 8px; }
 .place .changed {
   border-color: var(--here);
   background: repeating-linear-gradient(45deg, var(--here) 0 2px, transparent 2px 4px);
@@ -330,6 +331,7 @@ td.folder svg { color: var(--cloud); fill: #efbd6626; }
   font-variant-numeric: tabular-nums;
 }
 .card-info .place i { width: 6px; height: 11px; border-radius: 2px; }
+.card-info .place .small { height: 6px; }
 .card-info em { overflow: hidden; color: var(--cloud); font-style: normal; text-overflow: ellipsis; }
 
 /* ---- questions, notices, running work ---- */

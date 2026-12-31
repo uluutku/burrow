@@ -33,6 +33,19 @@ class KeptFolder:
 
     checked: str = ""
     problem: str = ""
+    # The user said that unusually many changes are all right, until they are uploaded.
+    changes_accepted: bool = False
+
+
+@dataclass(frozen=True)
+class SmallCopy:
+    """A video that was made smaller here while Drive keeps the original."""
+
+    size: int
+    sha256: str
+    # Size and time of the original in Drive. The last one belongs to the small file. There are more
+    # if the small file was edited, uploaded and made smaller once again.
+    originals: tuple[tuple[int, str], ...]
 
 
 @dataclass
@@ -72,6 +85,17 @@ class VaultState:
     # then. What is still listed at the next start goes on.
     shrinking: dict[str, tuple[int, int]] = field(default_factory=dict)
 
+    # Those of them that are only replaced if Drive has the original then.
+    originals_in_drive: tuple[str, ...] = ()
+    # Noted before the file here is replaced, so the small one is never taken for a new version.
+    smaller: dict[str, SmallCopy] = field(default_factory=dict)
+
+    # For earlier versions: the time that has passed as far as Burrow saw it, when it last looked,
+    # and for each snapshot that replaced some, how much of that time had passed then.
+    time_seen: float = 0.0
+    time_noted: float = 0.0
+    replaced_at: dict[str, float] = field(default_factory=dict)
+
     # A deletion the user confirmed. It goes on at the next start if Burrow was closed before.
     removing: tuple[str, ...] = ()
     removing_from_list: tuple[str, ...] = ()
@@ -105,6 +129,12 @@ class VaultState:
         }
         values["shrinking"] = {
             file: (size, time) for file, (size, time) in data.get("shrinking", {}).items()
+        }
+        values["smaller"] = {
+            path: SmallCopy(
+                known["size"], known["sha256"], tuple((s, m) for s, m in known["originals"])
+            )
+            for path, known in data.get("smaller", {}).items()
         }
         values["kept"] = {f: KeptFolder(**known) for f, known in data.get("kept", {}).items()}
         values["keep_runs"] = tuple((when, ok) for when, ok in data.get("keep_runs", ()))

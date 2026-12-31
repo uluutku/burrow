@@ -32,6 +32,7 @@ export function icon(name) {
 // Left: on this computer. Right: in the cloud.
 const PLACES = {
   both: ["here", "cloud"],
+  smaller: ["here small", "cloud"],
   cloud: ["", "cloud"],
   local: ["here", ""],
   changed: ["changed", "cloud"],

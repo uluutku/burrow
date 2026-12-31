@@ -11,7 +11,7 @@ from send2trash import send2trash
 
 from .. import windows
 from ..catalog import count_and_size
-from ..file_tree import FileState
+from ..file_tree import SAVED_HERE
 from ..messages import BurrowError, Message, message
 from ..paths import as_pattern, name_of, smallest_cover, to_vault, to_windows
 from ..worker import Job, NothingToReport, Work
@@ -41,15 +41,13 @@ class RemoveHere(Job):
         paths = [path for path in self.paths if path in catalog.latest]
 
         def is_here(path: str) -> bool:
-            return catalog.state_now(path) == FileState.BOTH
+            return catalog.state_now(path) in SAVED_HERE
 
         result = check_files(
             work,
             [p for p in paths if is_here(p) and not windows.is_network_drive(to_windows(p))],
         )
-        oversized = too_big_for_recycle_bin(
-            {path: work.vault.catalog.latest[path].size for path in result.good}
-        )
+        oversized = too_big_for_recycle_bin({path: catalog.size_here(path) for path in result.good})
         fitting = [path for path in result.good if path not in oversized]
         recycled = deleted = 0
         work.step("Moving to the recycle bin", total=len(fitting), unit="files")
@@ -192,6 +190,7 @@ def remove_records(work: Work, paths: set[str], step: str) -> None:
         _require_deleted(work, result)
     delete_unused_pieces(work)
     vault.state.damaged_files -= paths
+    vault.state.smaller = {p: s for p, s in vault.state.smaller.items() if p not in paths}
     vault.save()
     after_deletion(work)
 
@@ -207,6 +206,8 @@ def keep_what_is_known(vault: "OpenVault", snapshots: Iterable[str]) -> None:
         original = vault.catalog.snapshots[snapshot_id].original
         if original in state.verified:
             state.verified = state.verified | {snapshot_id: state.verified[original]}
+        if original in state.replaced_at:
+            state.replaced_at = state.replaced_at | {snapshot_id: state.replaced_at[original]}
         known.note(snapshot_id, known.read(original))
     vault.save()
 
@@ -235,7 +236,7 @@ def _require_deleted(work: Work, result) -> None:
 
 @dataclass(frozen=True)
 class PruneOldVersions(Job):
-    """Only the latest version of a file stays, once it is in Drive and verified."""
+    """Only the latest version of a file stays, and earlier ones that still have their time."""
 
     name: ClassVar[str] = "prune-old-versions"
     asked_by_user: bool = False

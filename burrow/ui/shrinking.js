@@ -13,8 +13,9 @@ const describeLeftAlone = ({ left_alone: groups }) =>
 
 const REPLACED =
   "The new version takes the place of the original and keeps its name, date, size of the picture and" +
-  " sound. That happens only after it was checked from start to end. There is no way back to the" +
-  " original afterwards.";
+  " sound. That happens only after it was checked from start to end.";
+
+const NO_WAY_BACK = "There is no way back to the original afterwards.";
 
 export async function openShrinking(paths, filter, clearSelection) {
   openDialog(t("Make videos smaller"), t("Looking at the videos…"), [], [[t("Go back"), closeDialog, "quiet"]]);
@@ -33,27 +34,42 @@ export async function openShrinking(paths, filter, clearSelection) {
     openDialog(t("Make videos smaller"), text, hints, [[t("Close"), closeDialog, "primary"]]);
     return;
   }
-  const inDrive = t(
-    "{n:of them is|of them are} in Drive too. The new version is uploaded, and once it is verified" +
-      " there, it replaces the old one in Drive as well.",
-    { n: plan.in_drive },
-  );
-  const start = async () => {
+  const notInDrive = plan.count - plan.in_drive;
+  const paragraphs = [];
+  if (plan.in_drive) {
+    paragraphs.push(
+      t(
+        "{n:of them is|of them are} in Drive. The original stays there, and you can download it at any" +
+          " time.",
+        { n: plan.in_drive },
+      ),
+    );
+  }
+  if (notInDrive) {
+    const text = t("{n:of them is|of them are} not in Drive.", { n: notInDrive });
+    paragraphs.push(`${text} ${t(NO_WAY_BACK)} ${t("If you upload the originals first, they stay in Drive.")}`);
+  }
+  const start = (originalsFirst) => async () => {
     closeDialog();
-    if (await call("shrink")) clearSelection();
+    if (await call("shrink", originalsFirst)) clearSelection();
     app.update();
   };
   openDialog(
     t("Make {count:video|videos} smaller?", plan),
     `${describe(plan)} ${t(REPLACED)}`,
     [
-      ...(plan.in_drive ? [create("p", { textContent: inDrive })] : []),
+      ...paragraphs.map((textContent) => create("p", { textContent })),
       smallText(t("It can take hours and goes on in the background, also after a restart.")),
       ...hints,
     ],
     [
       [t("Go back"), closeDialog, "quiet"],
-      [t("Replace the originals"), start, "primary"],
+      ...(notInDrive
+        ? [
+            [t("Replace for good"), start(false)],
+            [t("Upload the originals first"), start(true), "primary"],
+          ]
+        : [[t("Make smaller"), start(false), "primary"]]),
     ],
   );
 }
@@ -74,7 +90,7 @@ export function shrinkOption(plan) {
     hasPlan = Boolean(found?.count);
     input.checked = hasPlan;
     if (!found) text.textContent = "";
-    else if (hasPlan) text.textContent = `${describe(found)} ${t(REPLACED)}`;
+    else if (hasPlan) text.textContent = `${describe(found)} ${t(REPLACED)} ${t(NO_WAY_BACK)}`;
     else text.textContent = t("None of these videos would get smaller without losing something.");
   };
   return { elements: [element, text], isChosen: () => hasPlan && input.checked };

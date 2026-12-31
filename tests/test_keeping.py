@@ -184,7 +184,7 @@ def test_new_changed_renamed_and_deleted_files(
     assert all(map(lab.is_safe, (letter, renamed, new)))
     assert lab.restored_digest(letter) == digest(letter)
     assert to_vault(other) in lab.vault.catalog.latest  # The old name stays in Drive.
-    assert lab.cloud_size() < sent + 3 * MB  # The renamed file was not sent again.
+    assert lab.cloud_size() < sent + 4.5 * MB  # The renamed file was not sent again.
     assert _snapshot(share) == after
     assert not lab.questions("new")
 
@@ -440,3 +440,65 @@ def test_folder_is_no_longer_kept(lab: Lab, share: str) -> None:
     with pytest.raises(BurrowError, match="drive letter"):
         lab.api._keep(["\\\\server\\share"])
     assert keeping.Keeping.folders(lab.vault) == []
+
+
+# ---------------------------------------------------------------- unusually many changes
+
+
+def _many_files(lab: Lab, share: str) -> list[str]:
+    files = [_write_old(rf"{share}\notes\{number}.txt", 10 * KB) for number in range(40)]
+    _keep(lab, share)
+    assert eventually(lambda: _is_done(lab), 60)
+    lab.wait()
+    return files
+
+
+def test_many_changes_wait_for_an_answer(lab: Lab, share: str) -> None:
+    files = _many_files(lab, share)
+    for file in files[:24]:  # A busy day.
+        _write_old(file, 11 * KB)
+    _run_again(lab)
+    assert all(map(lab.is_safe, files))
+
+    for file in files[:26]:
+        _write_old(file, 12 * KB)
+    new = _write_old(rf"{share}\new.txt", KB)
+    _run_again(lab)  # Asking once is enough for this night.
+    assert lab.state(files[0]) == "changed"
+    assert lab.state(new) == "local"
+    (folder,) = lab.api.get_keeping()["folders"]
+    assert folder["problem"] == KeepProblem.MANY_CHANGES
+    assert _health(lab)["state"] == "problem"
+    (question,) = lab.questions()
+    assert (question["kind"], question["count"], question["total"]) == ("many-changes", 26, 42)
+
+    lab.call(lab.api.answer_many_changes(share, False))
+    assert not lab.questions()
+    _run_again(lab)
+    assert lab.questions()  # Another night, another question.
+    lab.vault.worker.result = None
+    lab.call(lab.api.answer_many_changes(share, True))
+    assert not lab.questions()
+    assert eventually(lambda: lab.vault.worker.result is not None, 60)
+    lab.wait()
+    assert all(map(lab.is_safe, (*files, new)))
+    assert _health(lab)["state"] == "good"
+    assert not lab.vault.state.kept[share].changes_accepted
+    assert len(lab.vault.catalog.versions.of(to_vault(files[0]))) == 2
+
+
+def test_other_times_are_not_many_changes(lab: Lab, share: str) -> None:
+    """A copy program that does not keep the times touches every file."""
+    files = _many_files(lab, share)
+    for file in files:
+        os.utime(file, (1.6e9, 1.6e9))
+    snapshots = set(lab.vault.catalog.snapshots)
+    lab.app.keeping.change(closed_window=0, used_window=0)
+    lab.app.keeping._next_try = 0
+    assert eventually(lambda: lab.vault.notes.compared_times, 60)
+    lab.wait()
+    assert not lab.questions()
+    lab.app.keeping._next_try = 0
+    assert eventually(lambda: _is_done(lab), 60)
+    assert _health(lab)["state"] == "good"
+    assert set(lab.vault.catalog.snapshots) == snapshots

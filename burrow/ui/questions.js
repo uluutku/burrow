@@ -47,6 +47,18 @@ const DESCRIPTIONS = {
     answer: (accepted) => call("answer_new_files", accepted),
   }),
 
+  "many-changes": (question) => ({
+    title: t("{count:file has|files have} changed in {folder}. Upload them?", question),
+    text: t(
+      "That is unusually many of {total:file|files}, so nothing went up from there. Open some of them first:" +
+        " a damaged disk or malware looks like this too. The earlier versions stay in Drive for 30 days.",
+      question,
+    ),
+    yes: t("They are fine, upload"),
+    no: t("Not now"),
+    answer: (accepted) => call("answer_many_changes", question.folder, accepted),
+  }),
+
   "old-versions": (question) => ({
     title: t("Drive still has {count:older version|older versions} of changed files. Delete?", question),
     text: t(

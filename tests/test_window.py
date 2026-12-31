@@ -12,9 +12,11 @@ import webview
 
 from burrow import room
 from burrow.__main__ import create_window
+from burrow.jobs import shrink
 from burrow.room import DiskContent, RoomSearch
 
-from .lab import MB, PASSWORD, Lab, write
+from .clips import make_clip
+from .lab import MB, PASSWORD, Lab, digest, eventually, write
 
 
 class Page:
@@ -178,3 +180,54 @@ def test_kept_folder_from_the_settings(
         assert lab.is_safe(file)
 
     _run(window, use)
+
+
+def test_small_video_and_earlier_version(
+    lab: Lab, window: webview.Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shrink, "temporary_folder", lab.temporary_folder)
+    folder = lab.path("films")
+    film, notes = make_clip(rf"{folder}\a film.mp4"), write(rf"{folder}\notes.txt", 2 * MB)
+    os.utime(film, (1.7e9, 1.7e9))
+    original = digest(notes)
+    lab.app.keeping.keep(lab.vault, [folder])
+    for time_of_change in (1.7e9, 1.75e9):
+        if time_of_change != 1.7e9:
+            write(notes, 3 * MB)
+        os.utime(notes, (time_of_change, time_of_change))
+        lab.vault.worker.result = None
+        lab.api.check_kept_folders()
+        assert eventually(lambda: lab.vault.worker.result is not None, 60)
+        lab.wait()
+
+    def choose(page: Page, name: str) -> None:
+        page.evaluate(
+            "[...document.querySelectorAll('.card')]"
+            f".find(c => c.innerText.includes('{name}')).querySelector('input').click()"
+        )
+
+    def use(page: Page) -> None:
+        page.wait_for("document.querySelector('#search')")
+        page.fill("#search", "films")
+        page.evaluate("document.querySelector('#search').dispatchEvent(new Event('input'))")
+        page.wait_for("document.querySelectorAll('.card').length === 2")
+        assert "for earlier versions" in page.text("#subtitle")
+        choose(page, "notes")
+        page.click("Earlier versions")
+        page.wait_for("document.querySelector('dialog .kept')")
+        assert "stays until" in page.text("dialog .kept")
+        page.click("Download beside it")
+        page.wait_for("document.querySelector('#notice span').innerText.includes('notes (')", 60)
+
+        choose(page, "a film")
+        page.click("Make smaller")
+        page.wait_for(
+            "document.querySelector('dialog').innerText.includes('1 of them is in Drive')"
+        )
+        page.click("Make smaller")
+        page.wait_for("document.querySelector('#files').innerText.includes('Small one here')", 60)
+
+    _run(window, use)
+    (copy,) = [name for name in os.listdir(folder) if name.startswith("notes (")]
+    assert digest(rf"{folder}\{copy}") == original
+    assert lab.state(film) == "smaller"

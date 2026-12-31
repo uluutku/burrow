@@ -2,6 +2,9 @@
 
 The old file is replaced in one step at the very end, under its own name. Until then it is whole,
 and from then on the new one is, so there is no moment at which a crash could lose the video.
+
+If the video is in Drive, the original stays there. That the file here is its smaller version is
+noted before it is replaced, so it can never be taken for a change and go up over the original.
 """
 
 import hashlib
@@ -16,11 +19,13 @@ from typing import TYPE_CHECKING, ClassVar
 
 from .. import windows
 from ..encoder import OnProgress
+from ..file_tree import FileState
 from ..files import remove_if_there
 from ..finder import TEMPORARY_FOLDER_NAME
-from ..messages import BurrowError, Message, message
+from ..messages import BurrowError, DamagedError, Message, MissingError, message
 from ..paths import UNFINISHED, to_vault
 from ..shrink_plan import Fingerprint, fingerprint, is_own_file
+from ..vault.state import SmallCopy
 from ..video_rules import (
     VideoFacts,
     WhyNot,
@@ -33,7 +38,7 @@ from ..video_rules import (
 from ..worker import CancelledError, Job, NothingToReport, Work
 from .remove import scan_disks_after_removal
 from .restore import KEPT_FREE
-from .upload import Upload
+from .verify import check_files
 
 if TYPE_CHECKING:
     from ..open_vault import OpenVault
@@ -50,6 +55,7 @@ class Refusal(StrEnum):
     CHANGED = "it has changed meanwhile"
     NO_ROOM = "there is not enough room for the new file"
     BAD_RESULT = "the new file did not pass the check"
+    NOT_IN_DRIVE = "Drive could not confirm that it has the original"
     IN_USE = "it is gone, or another program is using it"
 
 
@@ -97,7 +103,7 @@ class _Shrinker:
         finally:
             _delete_temporary_files()
             if not vault.is_closed:
-                self._bring_up_to_date()
+                scan_disks_after_removal(work)  # Also after a cancel, for those that are done.
         return self._report()
 
     def _shrink_or_leave(self, video: "_Replacement") -> None:
@@ -112,13 +118,6 @@ class _Shrinker:
         except OSError as error:
             self._vault.note(f"shrink: {type(error).__name__} {error.winerror}")
             self._refused[video.file] = Refusal.IN_USE
-
-    def _bring_up_to_date(self) -> None:
-        """Also after a cancel, for the videos that are done."""
-        scan_disks_after_removal(self._work)
-        in_drive = [file for file in self._saved if to_vault(file) in self._vault.catalog.latest]
-        if in_drive:
-            self._vault.worker.add(Upload(tuple(in_drive)))
 
     def _report(self) -> Message:
         if self._refused:
@@ -147,8 +146,12 @@ class _Replacement:
 
     def __init__(self, work: Work, file: str, agreed: Fingerprint, bytes_before: int) -> None:
         self.file = file
+        self._path = to_vault(file)
         self._work = work
         self._vault = work.vault
+        self._is_in_drive = (
+            file in work.vault.state.originals_in_drive or self._path in work.vault.catalog.latest
+        )
         self._agreed = agreed
         self._size = agreed[0]
         self._bytes_before = bytes_before
@@ -164,13 +167,15 @@ class _Replacement:
         if reason or not facts:
             raise _LeftAloneError(reason or WhyNot.UNREADABLE)
         self._require_unchanged()
+        if self._is_in_drive:
+            self._require_record()
         self._require_room(expected_size(facts))
         with _temporary_file(self.file, self._size) as new:
             self._encode(new, facts)
             self._check(new, facts)
             try:
-                self._copy(new, copy)
-                self._replace(copy)
+                sha256 = self._copy(new, copy)
+                self._replace(copy, sha256)
             finally:
                 remove_if_there(copy)
         return self._size - os.path.getsize(self.file)
@@ -204,8 +209,8 @@ class _Replacement:
             self._vault.note(f"shrink: {problem}")
             raise _LeftAloneError(Refusal.BAD_RESULT)
 
-    def _copy(self, new: str, copy: str) -> None:
-        """Puts the new file next to the old one, and reads it back."""
+    def _copy(self, new: str, copy: str) -> str:
+        """Puts the new file next to the old one, reads it back and returns its hash."""
         self._require_room(os.path.getsize(new))
         written = hashlib.sha256()
         with open(new, "rb") as source, open(copy, "wb") as target:
@@ -219,26 +224,51 @@ class _Replacement:
             is_same = hashlib.file_digest(file, "sha256").digest() == written.digest()
         if not is_same:
             raise _LeftAloneError(Refusal.BAD_RESULT)
+        return written.hexdigest()
 
-    def _replace(self, copy: str) -> None:
-        """If the video is in Drive, its new version is noted for the upload first."""
-        vault, state = self._vault, self._vault.state
+    def _replace(self, copy: str, sha256: str) -> None:
         modified = self._agreed[1]
         os.utime(copy, ns=(modified, modified))
-        is_new_version = (
-            to_vault(self.file) in vault.catalog.latest and self.file not in state.unfinished
-        )
+        if self._is_in_drive:
+            self._prove_original()
         self._require_running()
-        if is_new_version:
-            state.unfinished = (*state.unfinished, self.file)
-            vault.save()
+        self._require_unchanged()
+        if self._is_in_drive:
+            self._note_small_copy(os.path.getsize(copy), sha256)
+        os.replace(copy, self.file)
+
+    def _require_record(self) -> None:
+        """A quick look, before hours are spent on the video."""
+        catalog = self._vault.catalog
+        is_same = self._path in catalog.latest and catalog.state_now(self._path) == FileState.BOTH
+        if not is_same or not catalog.is_verified(self._path):
+            raise _LeftAloneError(Refusal.NOT_IN_DRIVE)
+
+    def _prove_original(self) -> None:
+        """The full check, as before every file that is deleted here."""
+        step = self._work.current_step
         try:
-            self._require_unchanged()
-            os.replace(copy, self.file)
-        except (OSError, _LeftAloneError):
-            if is_new_version:
-                state.unfinished = tuple(f for f in state.unfinished if f != self.file)
-            raise
+            self._work.engine.open()
+            result = check_files(self._work, [self._path])
+        except (BurrowError, OSError, MissingError, DamagedError) as error:
+            self._work.check_cancelled()
+            self._vault.note(f"shrink: no proof, {type(error).__name__}")
+            raise _LeftAloneError(Refusal.NOT_IN_DRIVE) from error
+        finally:
+            self._work.show_step(step)
+        if not result.good:
+            raise _LeftAloneError(Refusal.NOT_IN_DRIVE)
+        self._require_record()
+
+    def _note_small_copy(self, size: int, sha256: str) -> None:
+        """If it stops before the replacement, the file here is still the original and counts as
+        that. The note then only waits for a file that does not exist."""
+        state, entry = self._vault.state, self._vault.catalog.latest[self._path]
+        known, original = state.smaller.get(self._path), (entry.size, entry.modified)
+        earlier = [item for item in known.originals if item != original] if known else []
+        small = SmallCopy(size, sha256, (*earlier, original))
+        state.smaller = {**state.smaller, self._path: small}
+        self._vault.save()
 
     # ---------------------------------------------------------------- on the way
 

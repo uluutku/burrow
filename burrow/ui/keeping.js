@@ -8,6 +8,7 @@ import { t } from "./text.js";
 const PROBLEMS = {
   unreachable: "Not reachable",
   unreadable: "Some files could not be read",
+  "many-changes": "Paused, because unusually many files have changed",
 };
 
 /** "last checked tonight at 03:10 · 12 files are waiting" */
@@ -73,7 +74,8 @@ export async function openKeeping() {
     t("Kept folders"),
     t(
       "What is new or changed in these folders goes to Drive by itself, with both locks. Nothing in them" +
-        " is changed or deleted, and what you delete there stays in Drive.",
+        " is changed or deleted, and what you delete there stays in Drive. When a file changes, its earlier" +
+        " version stays for 30 days.",
     ),
     [
       create("div", { className: "kept-list" }, ...rows),

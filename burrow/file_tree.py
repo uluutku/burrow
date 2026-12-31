@@ -13,6 +13,7 @@ _SMALLEST_DUPLICATE = 10**6
 
 class FileState(StrEnum):
     BOTH = "both"  # Here and in Drive, unchanged.
+    SMALLER = "smaller"  # The video here was made smaller; its original is in Drive.
     CLOUD = "cloud"  # Only in Drive.
     LOCAL = "local"  # Only here, not uploaded yet.
     CHANGED = "changed"  # The file here is not the one in Drive.
@@ -23,8 +24,11 @@ class FileState(StrEnum):
 OTHER = "other"
 _FILTERS = (FileState.BOTH, FileState.CLOUD)
 
+# What the user has here is safe in Drive.
+SAVED_HERE = (FileState.BOTH, FileState.SMALLER)
+HERE_AND_IN_CLOUD = (*SAVED_HERE, FileState.CHANGED)
 ONLY_IN_CLOUD = (FileState.CLOUD, FileState.UNKNOWN)
-IN_CLOUD = (FileState.BOTH, FileState.CLOUD, FileState.CHANGED, FileState.UNKNOWN)
+IN_CLOUD = (*HERE_AND_IN_CLOUD, *ONLY_IN_CLOUD)
 
 
 class FileRecord(NamedTuple):
@@ -32,6 +36,8 @@ class FileRecord(NamedTuple):
     modified: str
     state: FileState
     verified: bool
+    # Of a video that was made smaller here. The other size is the one in Drive.
+    size_here: int = 0
 
 
 @dataclass(slots=True)
@@ -53,9 +59,13 @@ type Totals = dict[FileState, Total]
 
 
 def _matches(state: FileState, state_filter: str) -> bool:
-    if not state_filter:
-        return True
-    return state not in _FILTERS if state_filter == OTHER else state == state_filter
+    return not state_filter or _filter_of(state) == state_filter
+
+
+def _filter_of(state: FileState) -> str:
+    if state in SAVED_HERE:
+        return FileState.BOTH
+    return state if state in _FILTERS else OTHER
 
 
 class FileTree:
@@ -73,7 +83,7 @@ class FileTree:
         for path, record in files.items():
             folder = f"{folder_of(path)}/"
             self._files_in.setdefault(folder, []).append(path)
-            is_unverified = record.state in _FILTERS and not record.verified
+            is_unverified = _filter_of(record.state) != OTHER and not record.verified
             _add(direct, folder, record.state, Total(record.size, 1, int(is_unverified)))
         for folder, totals in direct.items():
             for state, total in totals.items():
@@ -89,12 +99,14 @@ class FileTree:
         record = self.files.get(path)
         return record.state if record else None
 
-    def count_waiting(self, folder: str) -> int:
-        """Files below a folder that are new or changed. The folder ends with a slash."""
+    def count(self, folder: str, *states: FileState) -> int:
+        """Files below a folder in one of these states. The folder ends with a slash."""
         totals = self._totals.get(folder, {})
-        return sum(
-            totals[state].count for state in (FileState.LOCAL, FileState.CHANGED) if state in totals
-        )
+        return sum(totals[state].count for state in states if state in totals)
+
+    def count_waiting(self, folder: str) -> int:
+        """Files below a folder that are new or changed."""
+        return self.count(folder, FileState.LOCAL, FileState.CHANGED)
 
     def list_folder(self, folder: str, state_filter: str, search: str) -> dict[str, Any]:
         search = search.lower().strip()
@@ -119,7 +131,7 @@ class FileTree:
         in_cloud = Total()
         by_filter = {name: Total() for name in (*_FILTERS, OTHER)}
         for state, total in self._totals[_ROOT].items():
-            by_filter[state if state in _FILTERS else OTHER].add(total)
+            by_filter[_filter_of(state)].add(total)
             if state != FileState.LOCAL:
                 in_cloud.add(total)
         in_cloud.size -= self.duplicate_bytes

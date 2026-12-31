@@ -34,6 +34,7 @@ So no piece is ever downloaded to be checked. Hashes of verified objects are kep
 | `changes.py`, `finder.py` | Notices moved, new and changed files, and prepares the questions |
 | `room.py`, `program_files.py` | Finds what could make room on a disk. Changes nothing itself |
 | `video_rules.py`, `shrink_plan.py`, `encoder.py` | Which videos can get smaller, and ffmpeg |
+| `versions.py` | How long earlier versions of files stay in Drive |
 | `keeping.py` | Decides when the kept folders are backed up |
 | `backup_health.py` | Judges whether backups ran, of the kept folders and of another computer |
 | `worker.py` | The queue of jobs: progress, cancelling, results |
@@ -90,11 +91,22 @@ The new file keeps the whole name. With another ending, there would be a moment 
 none, and the record in Drive would need a move. For this reason only `.mp4`, `.m4v` and `.mkv` are
 converted, because these can hold AV1.
 
-**A video that is in Drive** becomes a new version of the same file. It is noted in
-`VaultState.unfinished` before step 6, so a crash cannot leave Drive with the old version unnoticed.
-Then the ordinary upload follows, which deletes the old version only after the new one is verified.
-Until then the original can still be downloaded. A file marked as changed is not converted, because
-the user first has to say which version is right.
+**If the video is in Drive, the original stays there.** Between steps 5 and 6, the job makes the same
+full check as before a deletion, because afterwards Drive has the only original. Then it notes the
+pair in `VaultState.smaller`: size and SHA-256 of the small file, size and time of the original. Only
+after that is the file replaced. A crash before the replacement leaves the original here, which still
+counts as the original. A crash after it leaves a small file that is known already.
+
+Such a file has the state `SMALLER`. No upload takes it, downloads bring the original, and before it
+is deleted here, its hash is compared too. Size and time are enough for the list. If only the time
+differs, the hash decides. If the small file is edited, it is an ordinary changed file and goes up as
+a new version, but the original then stays as an earlier version without an end.
+
+**If the video is not in Drive**, there is no way back, and the dialog says so. The user can have the
+originals uploaded first. `VaultState.originals_in_drive` notes this, so a video is left alone if that
+upload did not work. A file marked as changed is not converted, because the user first has to say
+which version is right. The pairs are only known on this computer. With a new key file, a small file
+is an ordinary changed one.
 
 `VaultState.shrinking` holds what the user agreed to. At the next start, the job goes on with the
 videos that are left. `tests/crash.py` ends the process at each of these steps.
@@ -113,7 +125,7 @@ the upload goes on at the next start and the files here simply stay.
 files that the list shows as new or changed, and hands them to the same `Uploader`.
 
 - **The folders are only read.** Nothing is deleted in Drive because it is gone there. A changed file
-  replaces its older version in Drive under the same rule as everywhere: after it was verified.
+  never replaces its older version at once, see below.
 - **A folder that cannot be reached is not an empty one.** It is reported and tried again after ten
   minutes, and its files are listed as "disk not connected".
 - **A file saved in the last three minutes waits.** So a file that changes during its upload always
@@ -122,11 +134,30 @@ files that the list shows as new or changed, and hands them to the same `Uploade
   nothing back, and goes on when the queue is empty. Locking the vault stops it in the same way.
 - **What is left needs no note**, because the next look finds it. `VaultState.unfinished` stays
   empty, or an interrupted night would go on by day and at full speed.
+- **Unusually many changes stop a folder.** If at least 25 files and at least a fifth of those that
+  are here and in Drive have changed, nothing goes up from it before the user agrees. Malware and
+  broken disks look like this. Files of which only the time differs are compared first.
 
 The hours are in `settings.json`, because the lock screen has to know whether a backup is waiting.
 The names of the folders are in the vault. The password is never stored: if the vault was locked
 all night, the backup starts when it is opened. The user can choose that Burrow does not lock itself
 before the night's backup is done.
+
+## Earlier versions
+
+A version that was replaced by hand is deleted as soon as the new one is verified; the user was told
+so. A backup that runs by itself cannot ask, so its snapshots carry the tag `keeps-replaced`, and what
+they replace stays for 30 days (`versions.py`). The tag is in Drive, so a list that is built anew
+tells the versions apart as well.
+
+- **The clock is not trusted.** A version goes when the clock says 30 days *and* Burrow has seen 30
+  days pass. A step of more than a week counts as one day of those. So neither a clock that jumps nor
+  a vault that was locked for weeks takes away the time to notice a damaged file.
+- **Versions go in their order**, and only while the latest one is verified. `PruneOldVersions`
+  deletes them like every other old version.
+- **A new upload always counts as the newest**, even if the clock was ahead during an earlier one
+  (`Uploader._time_arguments`).
+- **A moved file keeps its old record** until its earlier versions have gone.
 
 ## Playing a video
 

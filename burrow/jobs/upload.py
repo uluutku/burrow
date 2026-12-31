@@ -9,6 +9,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar
 
+from ..catalog import KEEPS_REPLACED_TAG
 from ..file_tree import FileState
 from ..finder import to_timestamp
 from ..messages import BurrowError, DamagedError, Message, MissingError, message
@@ -151,10 +152,12 @@ class Uploader:
         is_move: bool = False,
         with_pictures: Collection[str] = (),
         goes_on_at_start: bool = True,
+        keeps_replaced: bool = False,
     ) -> None:
         """A move uploads files whose content should be in the vault already.
 
-        Without ``goes_on_at_start``, somebody else remembers what is left after a crash.
+        Without ``goes_on_at_start``, somebody else remembers what is left after a crash. With
+        ``keeps_replaced``, older versions of these files stay in Drive for a while.
         """
         self._work = work
         self._vault = work.vault
@@ -162,6 +165,7 @@ class Uploader:
         self._is_move = is_move
         self._with_pictures = with_pictures
         self._goes_on_at_start = goes_on_at_start
+        self._tags = (SNAPSHOT_TAG, *((KEEPS_REPLACED_TAG,) if keeps_replaced else ()))
         self._file_ids: dict[str, int] = {}
         self._result = UploadResult()
         self._most_bytes_for_move = 0
@@ -213,12 +217,15 @@ class Uploader:
         """Files that are not in the vault yet, videos first."""
         self._work.step("Counting the files to upload")
         tree, latest = self._vault.catalog.tree, self._vault.catalog.latest
+        damaged = self._vault.state.damaged_files
         files = []
         for file in dict.fromkeys(files_below(self._paths)):
             path = to_vault(file)
             record = tree.record(path)
             if path in latest and record and record.state == FileState.BOTH and record.verified:
                 continue
+            if record and record.state == FileState.SMALLER and path not in damaged:
+                continue  # Drive has the original, which is better.
             try:
                 stat = os.stat(file)
             except OSError:
@@ -327,13 +334,22 @@ class Uploader:
                 self._show_status(said, size, done)
 
         result = self._work.engine.follow(
-            *("backup", "--json", "--tag", SNAPSHOT_TAG),
+            *("backup", "--json", "--tag", ",".join(self._tags), *self._time_arguments()),
             *(_VIDEO_OPTIONS if are_videos else _OTHER_OPTIONS),
             *("--files-from-verbatim", "-"),
             stdin="".join(f"{file}\n" for file in files).encode(),
             on_line=read_line,
         )
         return snapshot_id, result.code, result.summary
+
+    def _time_arguments(self) -> Sequence[str]:
+        """If the clock was ahead during an earlier upload, this one still has to count as newer."""
+        latest = max(
+            (to_timestamp(item.time) for item in self._vault.catalog.snapshots.values()), default=0
+        )
+        if latest < time.time() - 1:
+            return ()
+        return "--time", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest + 1))
 
     def _show_status(self, said: dict, size: int, done: int) -> None:
         vault = self._vault

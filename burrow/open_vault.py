@@ -111,6 +111,7 @@ class OpenVault:
         known.join(3)
         self.worker.start()
         self.worker.add(UndoUpload() if self.state.cleanup_pending else Refresh())
+        self._continue_uploads(only_originals=True)
         if self.state.shrinking:  # Before the uploads, which may be waiting for the new files.
             self.worker.add(ShrinkVideos(tuple(self.state.shrinking)))
         self._continue_uploads()
@@ -134,29 +135,50 @@ class OpenVault:
         self.worker.add(RemoveFromCloud(paths, off_the_list))
 
     def make_smaller(
-        self, videos: Mapping[str, Fingerprint], then_upload: Collection[str] = ()
+        self,
+        videos: Mapping[str, Fingerprint],
+        then_upload: Collection[str] = (),
+        *,
+        originals_first: bool = False,
     ) -> None:
-        """Both are noted first: this can take days, and Burrow may be closed meanwhile."""
-        if videos:
-            self.state.shrinking = {**self.state.shrinking, **videos}
-            self.state.unfinished = tuple(sorted({*self.state.unfinished, *then_upload}))
-            self.save()
-            self.worker.add(ShrinkVideos(tuple(videos)))
+        """All of it is noted first: this can take days, and Burrow may be closed meanwhile.
+
+        With ``originals_first``, the videos go to Drive as they are before they are replaced here.
+        """
+        if not videos:
+            return
+        state, latest = self.state, self.catalog.latest
+        new = tuple(file for file in videos if to_vault(file) not in latest)
+        in_drive = videos.keys() if originals_first else videos.keys() - set(new)
+        originals = new if originals_first else ()
+        state.shrinking = {**state.shrinking, **videos}
+        state.originals_in_drive = tuple(sorted({*state.originals_in_drive, *in_drive}))
+        state.unfinished = tuple(sorted({*state.unfinished, *then_upload, *originals}))
+        self.save()
+        if originals:
+            self.worker.add(Upload(originals))
+        self.worker.add(ShrinkVideos(tuple(videos)))
 
     def forget_shrinking(self, files: Collection[str]) -> None:
         left = {file: seen for file, seen in self.state.shrinking.items() if file not in files}
         self.state.shrinking = left
+        self.state.originals_in_drive = tuple(f for f in self.state.originals_in_drive if f in left)
         self.save()
 
-    def _continue_uploads(self) -> None:
-        """Burrow or the computer was closed during an upload."""
+    def _continue_uploads(self, *, only_originals: bool = False) -> None:
+        """Burrow or the computer was closed during an upload.
+
+        The originals of videos that get smaller go up before that, everything else afterwards.
+        """
         self.state.unfinished = unfinished = tuple(
             path
             for path in self.state.unfinished
             if os.path.exists(path) or not is_disk_connected(to_vault(path))
         )
-        if unfinished and all(map(os.path.exists, unfinished)):
-            self.worker.add(Upload(unfinished))
+        originals = self.state.originals_in_drive
+        due = tuple(path for path in unfinished if (path in originals) == only_originals)
+        if due and all(map(os.path.exists, due)):
+            self.worker.add(Upload(due))
 
     def close(self) -> None:
         self.is_closed = True

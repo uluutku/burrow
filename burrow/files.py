@@ -21,3 +21,11 @@ def read_bytes(path: str) -> bytes:
 def remove_if_there(path: str) -> None:
     with contextlib.suppress(OSError):
         os.remove(path)
+
+
+def size_of(path: str) -> int:
+    """-1 if there is no such file."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return -1

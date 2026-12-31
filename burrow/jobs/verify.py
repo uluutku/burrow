@@ -63,7 +63,8 @@ def check_files(work: Work, paths: Sequence[str]) -> CheckResult:
 
     1. Every piece in Drive still has its hash.
     2. ``restic check``: nothing is missing in the catalog.
-    3. restic reads the files that are also here and finds every byte of them in the vault.
+    3. restic reads the files that are also here and finds every byte of them in the vault. Of a
+       video that was made smaller, the small file is compared with the hash it had then.
     4. One small part is opened with both keys.
     """
     if not paths:
@@ -78,12 +79,11 @@ def check_files(work: Work, paths: Sequence[str]) -> CheckResult:
     else:  # Everything is whole again.
         state.damaged_files = frozenset()
         state.damaged_packs = ()
-    here = [
-        path
-        for path in paths
-        if path not in bad and vault.catalog.state_now(path) == FileState.BOTH
-    ]
-    bad |= dict.fromkeys(_compare_with_files_here(work, here), _CHANGED_HERE)
+    states = {path: vault.catalog.state_now(path) for path in paths if path not in bad}
+    here = [path for path, state in states.items() if state == FileState.BOTH]
+    smaller = [path for path, state in states.items() if state == FileState.SMALLER]
+    different = {*_compare_with_files_here(work, here), *_compare_small_copies(work, smaller)}
+    bad |= dict.fromkeys(different, _CHANGED_HERE)
     open_random_part(work, skipped_packs=damaged_packs)
     if not damaged_packs:
         today = time.strftime("%Y-%m-%d")
@@ -306,6 +306,24 @@ def _compare_with_files_here(work: Work, paths: Sequence[str]) -> Iterable[str]:
             "Not all files here could be read, so the check was not completed. No file was touched."
         )
     return different
+
+
+def _compare_small_copies(work: Work, paths: Sequence[str]) -> Iterable[str]:
+    """Videos that were made smaller here and are no longer the file that was made then."""
+    if not paths:
+        return ()
+    catalog = work.vault.catalog
+    total = sum(catalog.size_here(path) for path in paths)
+    work.step("Comparing the smaller videos with what was noted", total=total, unit="bytes")
+    done = 0
+
+    def on_read(size: int) -> None:
+        nonlocal done
+        done += size
+        work.check_cancelled()
+        work.progress(done)
+
+    return [path for path in paths if not catalog.holds_small_copy(path, on_read)]
 
 
 def open_random_part(

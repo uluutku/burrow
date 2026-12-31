@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from .file_tree import FileState
+from .file_tree import SAVED_HERE, FileState
 from .finder import BUFFER_FOLDER_NAME, TEMPORARY_FOLDER_NAME
 from .jobs.remove import RemoveHere
 from .jobs.upload import Upload
@@ -122,11 +122,11 @@ class RoomSearch:
         by_folder: dict[str, list[str]] = {}
         sizes: dict[str, int] = {}
         for path, record in self._vault.catalog.tree.files.items():
-            if path[1] == self.letter and record.state == FileState.BOTH and record.verified:
+            if path[1] == self.letter and record.state in SAVED_HERE and record.verified:
                 file = to_windows(path)
                 folder = os.path.dirname(file)
                 by_folder.setdefault(folder, []).append(file)
-                sizes[folder] = sizes.get(folder, 0) + record.size
+                sizes[folder] = sizes.get(folder, 0) + (record.size_here or record.size)
         for folder, files in by_folder.items():
             yield RoomItem(RoomKind.IN_DRIVE, folder, sizes[folder], tuple(files))
 
@@ -233,7 +233,7 @@ class DiskContent:
         if entry.name in IGNORED_NAMES or entry.name.endswith(UNFINISHED):
             return
         state = self._state_of(entry.path)
-        if state == FileState.BOTH:
+        if state in SAVED_HERE:
             return
         if state == FileState.CHANGED:  # Which version is the right one is for the user to say.
             self._keep(folder)

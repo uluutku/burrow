@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING, Any
 
 from . import windows
 from .catalog import count_and_size
-from .file_tree import IN_CLOUD, ONLY_IN_CLOUD, FileState
+from .file_tree import HERE_AND_IN_CLOUD, IN_CLOUD, ONLY_IN_CLOUD, FileState
 from .finder import Search, group_moves
-from .jobs.keep import KeepFolders
+from .jobs.keep import KeepFolders, KeepProblem, unusual_changes
 from .jobs.moves import CompareTimes, Moves, RecordMoves
 from .jobs.refresh import Refresh, ScanDisks
 from .jobs.remove import PruneOldVersions
@@ -72,6 +72,8 @@ class Changes:
         # How many old versions there are and how big they are.
         self._old_versions: tuple[int, int] | None = None
         self._old_versions_left: tuple[int, int] | None = None
+        # Kept folders with many changes, for which the user wants to look first.
+        self._undecided: set[str] = set()
 
     @property
     def is_searching(self) -> bool:
@@ -83,6 +85,8 @@ class Changes:
         if not self._vault.catalog.is_loaded:
             return
         self._drop_outdated_notes()
+        if isinstance(job, KeepFolders):
+            self._undecided.clear()  # Another night, another question.
         if isinstance(job, Refresh | Upload | RecordMoves | KeepFolders):
             self._look_for_old_versions(after_refresh=isinstance(job, Refresh))
         self._compare_unclear_times()
@@ -91,7 +95,7 @@ class Changes:
 
     def _drop_outdated_notes(self) -> None:
         tree, notes = self._vault.catalog.tree, self._vault.notes
-        here_again = (None, FileState.BOTH, FileState.CHANGED)
+        here_again = (None, *HERE_AND_IN_CLOUD)
         notes.drop_outdated(
             removed=[path for path in notes.removed if tree.state(path) in here_again],
             declined=[path for path in notes.declined if tree.state(path) in IN_CLOUD],
@@ -100,6 +104,7 @@ class Changes:
 
     def _look_for_old_versions(self, *, after_refresh: bool) -> None:
         vault = self._vault
+        vault.catalog.versions.note_time()
         old = vault.catalog.old_versions()
         found = count_and_size(vault.catalog, old)
         if not old:
@@ -118,9 +123,13 @@ class Changes:
         catalog = self._vault.catalog
         self._old_versions_left = count_and_size(catalog, catalog.old_versions())
 
-    def _compare_unclear_times(self) -> None:
+    def not_compared_yet(self) -> list[str]:
+        """Files of which only the time is different, as far as anybody knows."""
         unclear = self._vault.catalog.unclear_times
-        new = [path for path, when in unclear.items() if (path, when) not in self._compared]
+        return [path for path, when in unclear.items() if (path, when) not in self._compared]
+
+    def _compare_unclear_times(self) -> None:
+        unclear, new = self._vault.catalog.unclear_times, self.not_compared_yet()
         if new:
             self._compared |= {(path, unclear[path]) for path in new}
             self._vault.worker.add(CompareTimes(tuple(new)))
@@ -153,6 +162,8 @@ class Changes:
             if record.state in ONLY_IN_CLOUD
             and path not in vault.notes.removed
             and (path, record.state) not in self._searched
+            # Its record cannot go yet, so the question can wait.
+            and not vault.catalog.versions.has_to_stay(path)
         }
         if lost:
             self._searched |= set(lost.items())
@@ -320,7 +331,7 @@ class Changes:
             or any(tree.state(path) == FileState.CLOUD for path in uploaded_here)
             or any(path not in tree.files for path in complete)
             or any(
-                record.state in (FileState.BOTH, FileState.CHANGED)
+                record.state in HERE_AND_IN_CLOUD
                 and path not in uploaded_here
                 and path.startswith(folders)
                 for path, record in tree.files.items()
@@ -341,7 +352,7 @@ class Changes:
 
     def questions(self) -> list[dict[str, Any]]:
         """What the page asks. Nothing here happens by itself."""
-        questions = [question.to_json() for question in self._moves]
+        questions = [*self._ask_about_many_changes(), *(q.to_json() for q in self._moves)]
         new_files = self._open_new_files()
         if new_files:
             tree = self._vault.catalog.tree
@@ -359,6 +370,27 @@ class Changes:
             count, size = self._old_versions
             questions.append({"kind": "old-versions", "count": count, "size": size})
         return questions
+
+    def _ask_about_many_changes(self) -> Iterable[dict[str, Any]]:
+        if self._vault.worker.is_waiting_or_running(CompareTimes):
+            return  # Perhaps nothing has changed at all.
+        for folder, known in self._vault.state.kept.items():
+            is_open = known.problem == KeepProblem.MANY_CHANGES and not known.changes_accepted
+            if not is_open or folder in self._undecided:
+                continue
+            found = unusual_changes(self._vault, folder)
+            if found:
+                changed, total = found
+                yield {"kind": "many-changes", "folder": folder, "count": changed, "total": total}
+
+    def answer_many_changes(self, folder: str, accepted: bool) -> None:
+        state = self._vault.state
+        if not accepted:
+            self._undecided.add(folder)
+        elif folder in state.kept:
+            known = replace(state.kept[folder], changes_accepted=True)
+            state.kept = {**state.kept, folder: known}
+            self._vault.save()
 
     def _open_new_files(self) -> list[str]:
         if self._is_searching or self._vault.worker.is_waiting_or_running(Upload):

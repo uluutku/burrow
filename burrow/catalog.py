@@ -1,5 +1,6 @@
 """Which files are in the vault, and where each of them is on this computer."""
 
+import hashlib
 import json
 import os
 import time
@@ -26,11 +27,18 @@ from .paths import (
 from .vault.extras import Extras, Kind
 from .vault.repository import Repository
 from .vault.sealing import Sealer
-from .vault.state import VaultState
+from .vault.state import SmallCopy, VaultState
+from .versions import EarlierVersions
 from .windows import disk_serial, is_network_drive
+
+# Marks snapshots in Drive whose replaced versions stay for a while.
+KEEPS_REPLACED_TAG = "keeps-replaced"
 
 type Report = Callable[..., None]
 """Tells the user what is being done: report("Reading the list", total=12)."""
+
+
+_BLOCK = 4 * 1024**2
 
 
 class Entry(NamedTuple):
@@ -50,6 +58,8 @@ class Snapshot:
     content_keys: dict[str, str] = field(default_factory=dict)
     # Files that another program or another system put into it.
     foreign_files: int = 0
+    # What it replaced stays in Drive for a while.
+    keeps_replaced: bool = False
 
 
 class Catalog:
@@ -69,6 +79,7 @@ class Catalog:
         self.snapshots: dict[str, Snapshot] = {}
         # The newest copy of every file, and the names of video contents.
         self.latest: dict[str, Entry] = {}
+        self.versions = EarlierVersions(state)
         self.content_keys: dict[str, str] = {}
         self.tree = FileTree({})
         # Counts up with every change, so that the page knows when to ask again.
@@ -95,14 +106,18 @@ class Catalog:
                 for snapshot in self._repository.snapshot_ids()
             }
         )
+        self.versions.note_time()
 
     def _use_snapshots(self, snapshots: dict[str, Snapshot | None]) -> None:
         found = {snapshot_id: item for snapshot_id, item in snapshots.items() if item}
-        self.snapshots = dict(sorted(found.items(), key=lambda pair: pair[1].time))
+        self.snapshots = dict(
+            sorted(found.items(), key=lambda pair: finder.to_timestamp(pair[1].time))
+        )
         latest: dict[str, Entry] = {}
         for snapshot in self.snapshots.values():
             latest.update(snapshot.files)
         self.latest = latest
+        self.versions.use(self.snapshots)
         self.content_keys = {
             path: key
             for snapshot_id, snapshot in self.snapshots.items()
@@ -116,7 +131,9 @@ class Catalog:
         if data is None:
             return None
         listed = json.loads(data)
-        snapshot = Snapshot(listed["time"], listed["original"])
+        snapshot = Snapshot(
+            listed["time"], listed["original"], keeps_replaced=listed.get("keeps_replaced", False)
+        )
         for folder, files in listed["folders"]:
             for name, size, modified, *key in files:
                 path = f"{folder}/{name}"
@@ -153,6 +170,7 @@ class Catalog:
         listed = {
             "time": about["time"],
             "original": about.get("original") or snapshot_id,
+            "keeps_replaced": KEEPS_REPLACED_TAG in (about.get("tags") or ()),
             "folders": list(folders.items()),
         }
         data = json.dumps(listed, ensure_ascii=False).encode()
@@ -177,24 +195,21 @@ class Catalog:
         return self.snapshots[entry.snapshot].original in self._state.verified
 
     def old_versions(self) -> dict[str, set[str]]:
-        """Older copies of files whose latest copy is in Drive and verified, by snapshot."""
-        old = {
-            snapshot_id: {
-                path
-                for path in snapshot.files
-                if self.latest[path].snapshot != snapshot_id and self.is_verified(path)
-            }
-            for snapshot_id, snapshot in self.snapshots.items()
-        }
-        return {snapshot_id: paths for snapshot_id, paths in old.items() if paths}
+        """Those that may be deleted, by snapshot. The latest copy is in Drive and verified."""
+        old: dict[str, set[str]] = {}
+        for path in filter(self.is_verified, self.versions.paths):
+            for version in self.versions.that_may_go(path):
+                old.setdefault(version.snapshot, set()).add(path)
+        return old
 
     # ---------------------------------------------------------------- where the files are here
 
     def is_unchanged(self, path: str, here: os.stat_result) -> bool:
         """Same size, and the same time or a content that was compared."""
+        return here.st_size == self.latest[path].size and self._has_same_time(path, here)
+
+    def _has_same_time(self, path: str, here: os.stat_result) -> bool:
         entry = self.latest[path]
-        if here.st_size != entry.size:
-            return False
         # Compared by the minute, since that is all some disks and copy programs keep.
         minute = time.strftime("%Y-%m-%dT%H:%M", time.localtime(here.st_mtime))
         return (
@@ -202,6 +217,41 @@ class Catalog:
             or finder.is_same_time(entry.modified, here.st_mtime)
             or self._notes.compared_times.get(path) == int(here.st_mtime)
         )
+
+    def small_copy(self, path: str) -> SmallCopy | None:
+        """The smaller file that belongs here, if the latest copy in Drive is its original."""
+        small, entry = self._state.smaller.get(path), self.latest.get(path)
+        is_pair = small and entry and small.originals[-1] == (entry.size, entry.modified)
+        return small if is_pair else None
+
+    def holds_small_copy(self, path: str, on_read: Callable[[int], None] = lambda _: None) -> bool:
+        """Reads the file here and compares its hash. False if it cannot be read."""
+        small = self.small_copy(path)
+        digest = hashlib.sha256()
+        try:
+            with open(to_windows(path), "rb") as file:
+                while block := file.read(_BLOCK):
+                    digest.update(block)
+                    on_read(len(block))
+        except OSError:
+            return False
+        return small is not None and digest.hexdigest() == small.sha256
+
+    def compare(self, path: str, here: os.stat_result) -> FileState:
+        """What a file that is here and in Drive is."""
+        if self.is_unchanged(path, here):
+            return FileState.BOTH
+        small = self.small_copy(path)
+        if small and here.st_size == small.size and self._has_same_time(path, here):
+            return FileState.SMALLER
+        return FileState.CHANGED
+
+    def size_here(self, path: str) -> int:
+        """How much room deleting it here frees."""
+        small, record = self.small_copy(path), self.tree.record(path)
+        if small and record and record.state == FileState.SMALLER:
+            return small.size
+        return self.latest[path].size
 
     def state_now(self, path: str) -> FileState:
         """Looks at the disk again, for decisions that must not rely on the last scan."""
@@ -212,7 +262,7 @@ class Catalog:
         except OSError:
             was_unknown = self.tree.state(path) == FileState.UNKNOWN
             return FileState.UNKNOWN if was_unknown else FileState.CLOUD
-        return FileState.BOTH if self.is_unchanged(path, here) else FileState.CHANGED
+        return self.compare(path, here)
 
     def scan_disks(self, report: Report, progress: Callable[[int], None]) -> None:
         """Lists every folder once instead of asking for every file."""
@@ -323,7 +373,10 @@ class _DiskScan:
             entry = self._catalog.latest[path]
             state = self._compare(path, here)
             verified = self._catalog.is_verified(path)
-            self.records[path] = FileRecord(entry.size, entry.modified, state, verified)
+            small = self._catalog.small_copy(path) if state == FileState.SMALLER else None
+            self.records[path] = FileRecord(
+                entry.size, entry.modified, state, verified, small.size if small else 0
+            )
 
     def _compare(self, path: str, here: dict[str, os.DirEntry[str]] | None) -> FileState:
         if here is None:
@@ -336,11 +389,12 @@ class _DiskScan:
         if not stat:
             return FileState.CLOUD
         self.disks_with_files.add(path[1])
-        if self._catalog.is_unchanged(path, stat):
-            return FileState.BOTH
-        if stat.st_size == self._catalog.latest[path].size:
-            self.unclear_times[path] = int(stat.st_mtime)
-        return FileState.CHANGED
+        state = self._catalog.compare(path, stat)
+        if state == FileState.CHANGED:
+            small = self._catalog.small_copy(path)
+            if stat.st_size in (self._catalog.latest[path].size, small and small.size):
+                self.unclear_times[path] = int(stat.st_mtime)
+        return state
 
 
 def _list_files(folder: str) -> dict[str, os.DirEntry[str]]:

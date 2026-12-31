@@ -61,11 +61,13 @@ list a file by name while its content is empty, so Burrow never takes "upload co
   content and corrects the record. Nothing is uploaded again.
 - **Keeps folders backed up.** Choose folders here or on a network drive. What is new or changed in
   them goes up every night, in the hours and at the speed you set. The folders are only read, and
-  what is deleted there stays in Drive.
+  what is deleted there stays in Drive. The earlier version of a changed file stays for 30 days, and
+  if unusually many files have changed, Burrow asks before it uploads them.
 - **Makes room on your disks.** Click a disk in the sidebar and say how much you need. One list shows
   what could go, from what costs you nothing (files that are safe in Drive) to what costs the most.
 - **Makes videos smaller.** H.264 videos become AV1 with the same picture size and sound. The new
-  file is played from start to end before it takes the place of the original.
+  file is played from start to end before it takes the place of the original. If the video is in
+  Drive, the original stays there.
 - **Waits by itself** when Drive is full, Google's daily limit is reached or the internet is gone.
 - **Cleans up.** Cancelling an upload deletes what had gone to Drive. A scan finds leftovers that no
   file needs, and can bring them back into a folder before you delete them.

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
 from ..file_tree import ONLY_IN_CLOUD, FileState
+from ..files import size_of
 from ..finder import Search
 from ..messages import BurrowError, Message, message
 from ..paths import disk_root, to_vault, to_windows
@@ -68,6 +69,12 @@ class CompareTimes(Job):
         try:
             for path, time_here in times.items():
                 read = done
+                small = catalog.small_copy(path)
+                if small and size_of(to_windows(path)) == small.size:
+                    if catalog.holds_small_copy(path, lambda _: work.check_cancelled()):
+                        same[path] = time_here
+                    done += sizes[path]
+                    continue
                 part_ids = contents.get(path)
                 if part_ids is not None:
                     lengths = [places[part_id].plain_length for part_id in part_ids]
@@ -170,11 +177,15 @@ class _MoveRecorder:
         vault.new_records_can_be_undone = False
         self._work.check_cancelled()
         if outcome.moved or outcome.useless_records:
-            remove_records(
-                self._work,
-                set(outcome.moved) | outcome.useless_records,
-                "Taking the records of the old place off the list",
-            )
+            # An earlier version would go with its record, so such a record stays for now.
+            has_to_stay = catalog.versions.has_to_stay
+            outdated = {old for old in outcome.moved if not has_to_stay(old)}
+            if outdated or outcome.useless_records:
+                remove_records(
+                    self._work,
+                    outdated | outcome.useless_records,
+                    "Taking the records of the old place off the list",
+                )
             self._move_sources(outcome.moved)
         return self._report(outcome)
 

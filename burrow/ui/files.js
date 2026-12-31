@@ -9,6 +9,7 @@ import { compare, date, size, t } from "./text.js";
 
 const STATES = {
   both: "Here and in Drive",
+  smaller: "Small one here, original in Drive",
   cloud: "Only in Drive",
   local: "Not uploaded yet",
   changed: "Changed here",
@@ -19,7 +20,7 @@ const FILTERS = [
   { name: "cloud", icon: "cloud", color: "var(--cloud)", text: "Only in Drive" },
   { name: "other", icon: "local", color: "var(--absent)", text: "Not uploaded or changed" },
 ];
-const SAVED_STATES = ["both", "cloud"];
+const SAVED_STATES = ["both", "smaller", "cloud"];
 
 /** What is shown, and which paths are selected. A path that ends with a slash is a folder. */
 export const view = {
@@ -84,7 +85,7 @@ export async function draw() {
   showSelection();
 }
 
-function drawTotals({ totals, duplicate_bytes: duplicates, unverified }) {
+function drawTotals({ totals, duplicate_bytes: duplicates, earlier_bytes: earlier, unverified }) {
   const nothing = { size: 0, count: 0 };
   const total = totals?.in_cloud ?? nothing;
   $("#total").textContent = size(total.size);
@@ -95,6 +96,8 @@ function drawTotals({ totals, duplicate_bytes: duplicates, unverified }) {
   if (duplicates > 1e6) {
     parts.push(t("{duplicates:size} are in two places and count once", { duplicates }));
   }
+  // Drive stores equal parts of a file only once, so it can only be less.
+  if (earlier) parts.push(t("up to {earlier:size} more for earlier versions", { earlier }));
   if (view.isVault && total.count) {
     parts.push(
       unverified ? t("{n:file is|files are} not verified yet", { n: unverified }) : t("all verified"),
@@ -170,19 +173,24 @@ function describeFolder(folder) {
 
 function describeFile(file) {
   const isSaved = SAVED_STATES.includes(file.state);
+  const isSmaller = file.state === "smaller";
   const isPrepared = file.is_prepared && file.state === "cloud";
-  const remark = isSaved ? (file.verified ? "" : t("not verified")) : t(STATES[file.state]);
+  const remark = isSaved && !isSmaller ? (file.verified ? "" : t("not verified")) : t(STATES[file.state]);
+  const notes = [];
+  if (isSmaller) notes.push(t("{here:size} here, {there:size} in Drive", { here: file.size_here, there: file.size }));
+  if (file.earlier) notes.push(t("{n:earlier version|earlier versions}", { n: file.earlier }));
   return {
     path: file.path,
     name: view.search ? file.path.slice(1) : file.path.slice(view.folder.length),
     kind: file.is_video ? "video" : "file",
     key: file.key,
     size: file.size,
+    note: notes.join(" · "),
     detail: date(file.modified),
     where: describeState(file.state, file.verified),
     cardInfo: [
       placeIcon(file.state),
-      size(file.size) + (isPrepared ? ` · ${t("ready to watch")}` : ""),
+      (isSmaller ? `${size(file.size_here)} / ` : "") + size(file.size) + (isPrepared ? ` · ${t("ready to watch")}` : ""),
       ...(remark ? [create("em", { textContent: remark })] : []),
     ],
     open: () => openFile(file),

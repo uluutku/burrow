@@ -7,6 +7,7 @@ import { clearSelection, countText, selectEverything, view } from "./files.js";
 import { keepFolders } from "./keeping.js";
 import { openShrinking, shrinkOption } from "./shrinking.js";
 import { t } from "./text.js";
+import { openVersions } from "./versions.js";
 
 let lastRequest = 0;
 
@@ -32,22 +33,32 @@ export async function showSelection() {
   $("#selection").replaceChildren(text, ...selection.createButtons());
 }
 
-const explainChanged = (n) =>
+const explainChanged = (n, originalsKept) =>
   t(
     "{n:file has|files have} changed since the upload. Once the new version is verified in Drive, it" +
       " replaces the old one for good. If the file here is damaged, go back and first download the" +
       " good version into another folder.",
     { n },
-  );
+  ) +
+  (originalsKept
+    ? ` ${t(
+        "{n:of them was|of them were} made smaller here before. Their originals are not replaced; they" +
+          " stay in Drive as earlier versions.",
+        { n: originalsKept },
+      )}`
+    : "");
 
 class Selection {
-  constructor(paths, filter, { states, videos_in_cloud: videos, videos_here: videosHere, new_videos: newVideos }) {
+  constructor(paths, filter, answer) {
+    const { states } = answer;
     this.paths = paths;
     this.filter = filter;
     this.states = states;
-    this.videos = videos;
-    this.videosHere = videosHere;
-    this.newVideos = newVideos;
+    this.videos = answer.videos_in_cloud;
+    this.videosHere = answer.videos_here;
+    this.newVideos = answer.new_videos;
+    this.earlierVersions = answer.earlier_versions;
+    this.originalsKept = answer.originals_kept;
     this.total = Object.values(states).reduce(
       (sum, state) => ({ size: sum.size + state.size, count: sum.count + state.count }),
       { size: 0, count: 0 },
@@ -66,7 +77,7 @@ class Selection {
   }
 
   createButtons() {
-    const inCloud = this.count("both", "cloud", "changed", "unknown");
+    const inCloud = this.count("both", "smaller", "cloud", "changed", "unknown");
     const onlyInCloud = this.count("cloud", "unknown");
     const canSelectAll = view.isGrid && !view.search && !view.selected.has(view.folder);
     const actions = [
@@ -86,6 +97,12 @@ class Selection {
       ],
       [inCloud, "Download", () => this.restore(inCloud, onlyInCloud)],
       [
+        this.earlierVersions && this.paths.length === 1 && !this.paths[0].endsWith("/"),
+        "Earlier versions",
+        () => openVersions(this.paths[0]),
+        "What this file was before it changed",
+      ],
+      [
         inCloud,
         "Check",
         () => this.run("check"),
@@ -98,12 +115,12 @@ class Selection {
         "Videos in a newer format take less room and look the same.",
       ],
       [
-        this.paths.every((path) => path.endsWith("/")) && this.count("both", "local", "changed"),
+        this.paths.every((path) => path.endsWith("/")) && this.count("both", "smaller", "local", "changed"),
         "Keep backed up",
         () => keepFolders(this.paths),
         "What is new or changed in this folder goes to Drive by itself every night.",
       ],
-      [this.count("both"), "Delete here", () => this.removeHere()],
+      [this.count("both", "smaller"), "Delete here", () => this.removeHere()],
       [
         this.count("local"),
         "Take off the list",
@@ -129,7 +146,7 @@ class Selection {
     const option = shrinkOption(() => call("plan_shrinking", this.paths, this.filter, true));
     confirm(
       t("Upload"),
-      changed ? explainChanged(changed) : "",
+      changed ? explainChanged(changed, this.originalsKept) : "",
       t("Upload"),
       () => this.run("upload", option.isChosen()),
       this.newVideos ? option.elements : [],
@@ -140,6 +157,9 @@ class Selection {
     const found = await call("find_here", this.paths, this.filter);
     if (!found) return;
     let text = t("Files that are in place are never overwritten.");
+    if (this.count("smaller")) {
+      text += ` ${t("Of videos that you made smaller, you get the original.")}`;
+    }
     if (found.count) {
       const hint = t(
         "{count:of them was|of them were} found on this computer already: {folder}. Instead of" +
@@ -171,13 +191,13 @@ class Selection {
       ),
     );
     confirm(
-      t("Delete {count:file|files} from this computer", { count: this.count("both") }),
+      t("Delete {count:file|files} from this computer", { count: this.count("both", "smaller") }),
       t(
         "First the hashes of the pieces in Drive and the files here are compared; nothing is" +
           " downloaded. Only files that are whole and identical go to the recycle bin. Once you" +
           " empty it, the copy in Drive is the only one: if you lose your Google account or the" +
           " keys, the files are gone.",
-      ),
+      ) + (this.count("smaller") ? ` ${t("Of videos that you made smaller, Drive has the original.")}` : ""),
       t("Check and delete"),
       () => this.run("remove_here", input.checked),
       oversized.count ? [element] : [],
@@ -205,10 +225,19 @@ class Selection {
       t("Take them off the list too. The files on this computer stay."),
       true,
     );
-    const isAlsoHere = this.count("both", "changed") > 0;
-    const warning = onlyInCloud
-      ? t("{n:of them is|of them are} not on this computer and will be lost completely.", { n: onlyInCloud })
-      : t("This cannot be undone.");
+    const isAlsoHere = this.count("both", "smaller", "changed") > 0;
+    const smaller = this.count("smaller");
+    const warnings = [
+      onlyInCloud
+        ? t("{n:of them is|of them are} not on this computer and will be lost completely.", { n: onlyInCloud })
+        : t("This cannot be undone."),
+    ];
+    if (smaller) {
+      warnings.push(t("Of {n:video|videos}, only the smaller version here would be left.", { n: smaller }));
+    }
+    if (this.earlierVersions) {
+      warnings.push(t("{n:earlier version goes|earlier versions go} too.", { n: this.earlierVersions }));
+    }
     const start = () => {
       const confirmation = typed();
       if (!confirmation) {
@@ -222,7 +251,7 @@ class Selection {
     };
     openDialog(
       t("Delete {count:file|files} from Drive for good", { count }),
-      `${warning} ${t("To confirm, type {word}.", { word: t("DELETE") })}`,
+      `${warnings.join(" ")} ${t("To confirm, type {word}.", { word: t("DELETE") })}`,
       isAlsoHere ? [field, element] : [field],
       [
         [t("Go back"), closeDialog, "quiet"],
@@ -258,7 +287,7 @@ export async function addFiles(isFolder) {
   } else {
     buttons.push([t("Upload"), start(false), "primary"]);
   }
-  if (question.changed) texts.push(explainChanged(question.changed));
+  if (question.changed) texts.push(explainChanged(question.changed, question.originals_kept));
   const title = question.moved ? t("These files are in the vault already") : t("Upload");
   openDialog(title, texts.join(" "), question.videos ? option.elements : [], buttons);
 }

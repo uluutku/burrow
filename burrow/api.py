@@ -14,7 +14,7 @@ import webview
 
 from . import windows
 from .application import Application
-from .file_tree import IN_CLOUD, ONLY_IN_CLOUD, FileState
+from .file_tree import HERE_AND_IN_CLOUD, IN_CLOUD, ONLY_IN_CLOUD, SAVED_HERE, FileState
 from .finder import BUFFER_FOLDER_NAME, Search, group_moves
 from .jobs.leftovers import (
     DeleteLeftovers,
@@ -27,7 +27,7 @@ from .jobs.moves import Moves, RecordMoves, SearchFolder
 from .jobs.previews import PrepareToWatch
 from .jobs.refresh import Refresh, ScanDisks
 from .jobs.remove import RemoveHere, too_big_for_recycle_bin
-from .jobs.restore import Restore
+from .jobs.restore import Restore, RestoreVersion
 from .jobs.upload import UndoUpload, Upload
 from .jobs.verify import Check
 from .messages import BurrowError
@@ -193,8 +193,10 @@ class Api:
         for subfolder in listed["folders"]:
             subfolder["kept"] = kept.get(subfolder["path"])
         buffered = {video.key: video.size for video in vault.player.buffer.videos()}
+        listed["earlier_bytes"] = vault.catalog.versions.bytes
         for file in listed["files"]:
             path = file["path"]
+            file["earlier"] = len(vault.catalog.versions.of(path))
             key = vault.catalog.content_keys.get(path)
             file["is_video"] = is_video(path)
             file["key"] = key
@@ -214,11 +216,18 @@ class Api:
             sum(map(may_be_convertible, self._select(paths, state_filter, state)))
             for state in _MAY_GET_SMALLER
         )
+        versions = vault.catalog.versions
+        everything = self._select(paths, state_filter) if versions.paths else ()
+        with_versions = versions.paths & set(everything)
+        smaller = vault.state.smaller
+        changed = self._select(paths, state_filter, FileState.CHANGED) if smaller else ()
         return {
             "states": states,
             "videos_in_cloud": len(videos),
             "videos_here": new_videos + saved_videos,
             "new_videos": new_videos,
+            "earlier_versions": sum(len(versions.of(path)) for path in with_versions),
+            "originals_kept": sum(path in smaller for path in changed),
         }
 
     @answers
@@ -268,13 +277,15 @@ class Api:
         _refuse_network_names(chosen)
         moves, changed = self._compare_chosen(chosen)
         self._chosen = chosen, moves
+        smaller = self._vault.state.smaller
         videos = len(self._new_videos())
         if not moves and not changed and not videos:
             self._add_sources()
             return {}
         old_folder = to_windows(group_moves(dict(moves))[0].old_folder) if moves else ""
         return {
-            "changed": changed,
+            "changed": len(changed),
+            "originals_kept": sum(path in smaller for path in changed),
             "moved": len(moves),
             "old_folder": old_folder,
             "videos": videos,
@@ -290,19 +301,20 @@ class Api:
             if may_be_convertible(file) and file not in moved and to_vault(file) not in latest
         ]
 
-    def _compare_chosen(self, chosen: Sequence[str]) -> tuple[Moves, int]:
+    def _compare_chosen(self, chosen: Sequence[str]) -> tuple[Moves, list[str]]:
         catalog = self._vault.catalog
         lost = {
             path: (record.size, record.modified)
             for path, record in catalog.tree.files.items()
             if record.state in ONLY_IN_CLOUD
         }
-        changed = 0
+        changed = []
         for file in files_below(chosen):
             path = to_vault(file)
             try:
-                if path in catalog.latest:
-                    changed += not catalog.is_unchanged(path, os.stat(file))
+                is_known = path in catalog.latest
+                if is_known and catalog.compare(path, os.stat(file)) == FileState.CHANGED:
+                    changed.append(path)
             except OSError:
                 continue
         search = Search(lost)
@@ -342,7 +354,7 @@ class Api:
 
     @answers
     def upload(self, paths: list[str], state_filter: str, make_smaller: bool = False) -> None:
-        states = (FileState.LOCAL, FileState.CHANGED, FileState.BOTH)
+        states = (FileState.LOCAL, *HERE_AND_IN_CLOUD)
         files = tuple(map(to_windows, self._select(paths, state_filter, *states)))
         if make_smaller:
             self._shrink_as_planned(then_upload=files)
@@ -384,12 +396,14 @@ class Api:
         in_drive = sum(to_vault(file) in vault.catalog.latest for file in plan.videos)
         return {**plan.to_json(), "in_drive": in_drive}
 
-    def _shrink_as_planned(self, then_upload: Collection[str] = ()) -> None:
+    def _shrink_as_planned(self, then_upload: Collection[str]) -> None:
         self._vault.make_smaller(self._vault.shrink_plan.videos, then_upload)
 
     @answers
-    def shrink(self) -> None:
-        self._shrink_as_planned()
+    def shrink(self, originals_first: bool = False) -> None:
+        """With ``originals_first``, Drive gets the originals of new videos before."""
+        vault = self._vault
+        vault.make_smaller(vault.shrink_plan.videos, originals_first=originals_first)
 
     # ---------------------------------------------------------------- folders that are kept
 
@@ -488,10 +502,24 @@ class Api:
         elif not all(
             is_disk_connected(path) for path in {path[:3]: path for path in chosen}.values()
         ):
-            raise BurrowError(
-                "The disk these files came from is not connected. Choose another folder."
-            )
+            raise _disk_is_gone()
         self._vault.worker.add(Restore(chosen, target))
+
+    @answers
+    def get_versions(self, path: str) -> Json:
+        return {"versions": self._vault.catalog.versions.describe(path)}
+
+    @answers
+    def restore_version(self, path: str, snapshot: str, elsewhere: bool) -> None:
+        folder = ""
+        if elsewhere:
+            folders = self._ask_for_paths(folder=True)
+            if not folders:
+                return
+            folder = folders[0]
+        elif not is_disk_connected(path):
+            raise _disk_is_gone()
+        self._vault.worker.add(RestoreVersion(path, snapshot, folder))
 
     @answers
     def check(self, paths: list[str], state_filter: str) -> None:
@@ -505,13 +533,12 @@ class Api:
     @answers
     def count_oversized(self, paths: list[str], state_filter: str) -> Json:
         """Which of these files are too big for the recycle bin?"""
-        latest = self._vault.catalog.latest
-        chosen = self._select(paths, state_filter, FileState.BOTH)
-        return _sum_up_oversized({path: latest[path].size for path in chosen})
+        chosen = self._select(paths, state_filter, *SAVED_HERE)
+        return _sum_up_oversized({path: self._vault.catalog.size_here(path) for path in chosen})
 
     @answers
     def remove_here(self, paths: list[str], state_filter: str, delete_oversized: bool) -> None:
-        chosen = self._select(paths, state_filter, FileState.BOTH, FileState.CHANGED)
+        chosen = self._select(paths, state_filter, *HERE_AND_IN_CLOUD)
         self._vault.worker.add(RemoveHere(tuple(chosen), delete_oversized))
 
     @answers
@@ -539,6 +566,12 @@ class Api:
     @answers
     def answer_new_files(self, accepted: bool) -> None:
         self._vault.changes.answer_new_files(accepted)
+
+    @answers
+    def answer_many_changes(self, folder: str, accepted: bool) -> None:
+        self._vault.changes.answer_many_changes(folder, accepted)
+        if accepted:
+            self._app.keeping.check_now()
 
     @answers
     def answer_old_versions(self, accepted: bool) -> None:
@@ -634,6 +667,10 @@ class Api:
         self._vault.player.buffer.clear()
         self._vault.catalog.revision += 1
         return self.get_buffer()
+
+
+def _disk_is_gone() -> BurrowError:
+    return BurrowError("The disk these files came from is not connected. Choose another folder.")
 
 
 def _require_confirmation(typed: str) -> None:

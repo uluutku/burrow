@@ -1,14 +1,20 @@
 """Bringing files back from Drive."""
 
+import itertools
 import json
 import os
 import shutil
+import threading
+import time
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import ClassVar
 
+from ..files import remove_if_there, size_of
+from ..finder import to_timestamp
 from ..messages import BurrowError, Message, message
-from ..paths import as_pattern, folder_of, name_of, smallest_cover, to_windows
+from ..paths import UNFINISHED, as_pattern, folder_of, name_of, smallest_cover, to_windows
 from ..worker import Job, Work
 from .refresh import scan_disks
 
@@ -31,7 +37,7 @@ class Restore(Job):
         done = 0
         for snapshot, folder, chosen in self._plan(work, paths):
             done += self._restore_folder(work, snapshot, folder, chosen, done, total)
-        there = [p for p in paths if _size_of(self._place_of(p)) == latest[p].size]
+        there = [p for p in paths if size_of(self._place_of(p)) == latest[p].size]
         scan_disks(work)
         if len(there) < len(paths):
             complete = set(there)
@@ -118,8 +124,71 @@ def require_room_on_disk(place: str, needed: int) -> None:
         )
 
 
-def _size_of(file: str) -> int:
+@dataclass(frozen=True)
+class RestoreVersion(Job):
+    """Brings back an earlier version of a file, under a name of its own."""
+
+    name: ClassVar[str] = "restore"
+    path: str = ""
+    snapshot: str = ""
+    # A folder, or empty for the one of the file.
+    target: str = ""
+
+    def run(self, work: Work) -> Message:
+        versions = work.vault.catalog.versions.of(self.path)
+        version = next((v for v in versions if v.snapshot == self.snapshot), None)
+        if not version:
+            raise BurrowError("The list of versions has changed meanwhile. Open it again.")
+        folder = self.target or to_windows(folder_of(self.path))
+        os.makedirs(folder, exist_ok=True)
+        require_room_on_disk(folder, version.size)
+        moment = to_timestamp(version.modified)
+        file = _free_name(folder, name_of(self.path), moment)
+        copy = f"{file}{UNFINISHED}"
+        work.step("Downloading", total=version.size, unit="bytes")
+        try:
+            with _growing_file(work, copy):
+                # restic compares the hash of every part before it writes it.
+                result = work.engine.follow("dump", "--target", copy, self.snapshot, self.path)
+            work.check_cancelled()
+            if not result.ok or size_of(copy) != version.size:
+                raise BurrowError("The download failed: {detail}", detail=result.summary)
+            os.utime(copy, (moment, moment))
+            os.rename(copy, file)  # Fails if there is such a file by now.
+        finally:
+            remove_if_there(copy)
+        scan_disks(work)
+        return message(
+            "The earlier version was downloaded as {name}. The file you have now was not touched.",
+            name=os.path.basename(file),
+        )
+
+
+def _free_name(folder: str, name: str, moment: float) -> str:
+    """ "letter (2026-03-01 14.05).docx", with a number if that is taken."""
+    stem, extension = os.path.splitext(name)
+    stem = f"{stem} ({time.strftime('%Y-%m-%d %H.%M', time.localtime(moment))})"
+    numbers = itertools.chain([""], (f" {number}" for number in itertools.count(2)))
+    return next(
+        file
+        for number in numbers
+        if not os.path.exists(file := os.path.join(folder, f"{stem}{number}{extension}"))
+    )
+
+
+@contextmanager
+def _growing_file(work: Work, file: str) -> Iterator[None]:
+    """Shows how much of a file is there, for a program that does not say so."""
+    is_done = threading.Event()
+
+    def look() -> None:
+        while not is_done.wait(0.5):
+            work.progress(max(0, size_of(file)))
+
+    watcher = threading.Thread(target=look, daemon=True)
+    watcher.start()
     try:
-        return os.path.getsize(file)
-    except OSError:
-        return -1
+        yield
+    finally:
+        is_done.set()
+        watcher.join()

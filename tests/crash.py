@@ -61,17 +61,17 @@ MOMENTS = {
     "copying": _die_in_the_middle_of_the_copy,
     "before replacing": _die_before_the_replacement,
     "after replacing": _die_after_the_replacement,
-    "uploading": _die_before_the_new_version_counts,
 }
+MOMENTS_OF_THE_UPLOAD = {"uploading": _die_before_the_new_version_counts}
 
 
-def main(root: str, other_disk: str, moment: str, file: str) -> None:
+def main(root: str, other_disk: str, moment: str, file: str, *options: str) -> None:
     lab = Lab(root, other_disk)
     shrink.temporary_folder = lab.temporary_folder
     lab.app.unlock(PASSWORD)
     lab.wait()
-    MOMENTS[moment](lab)
-    lab.vault.make_smaller({file: fingerprint(file)})
+    (MOMENTS | MOMENTS_OF_THE_UPLOAD)[moment](lab)
+    lab.vault.make_smaller({file: fingerprint(file)}, originals_first="originals first" in options)
     lab.wait()
 
 
