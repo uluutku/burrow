@@ -12,6 +12,7 @@ from . import finder
 from .file_tree import FileRecord, FileState, FileTree
 from .notes import Notes
 from .paths import (
+    as_folder,
     disk_root,
     files_below,
     folder_of,
@@ -26,7 +27,7 @@ from .vault.extras import Extras, Kind
 from .vault.repository import Repository
 from .vault.sealing import Sealer
 from .vault.state import VaultState
-from .windows import disk_serial
+from .windows import disk_serial, is_network_drive
 
 type Report = Callable[..., None]
 """Tells the user what is being done: report("Reading the list", total=12)."""
@@ -229,6 +230,8 @@ class Catalog:
                 if path[1] == letter:
                     files[path] = record._replace(state=FileState.UNKNOWN)
         for source in self._state.sources:
+            if is_network_drive(source) and not os.path.exists(source):
+                _mark_unreachable(files, as_folder(source))
             for file, path in self.files_in_source(source):
                 if path not in files:
                     record = _record_of_new_file(file)
@@ -259,7 +262,7 @@ class Catalog:
 
     def files_in_source(self, source: str) -> Iterator[tuple[str, str]]:
         """Windows and vault paths below an added folder, without what was taken off the list."""
-        below = f"{to_vault(source)}/"
+        below = as_folder(source)
         excluded = [path for path in self._state.excluded if path.startswith(below)]
         files = {path for path in excluded if not path.endswith("/")}
         folders = tuple(path for path in excluded if path.endswith("/"))
@@ -285,6 +288,7 @@ class Catalog:
                 excluded.add(path)
         folders = tuple(path for path in chosen if path.endswith("/"))
         self._state.sources = tuple(sorted(sources))
+        self._state.kept = {f: known for f, known in self._state.kept.items() if f in sources}
         self._state.excluded = tuple(sorted(excluded))
         self._state.unfinished = tuple(
             file
@@ -292,6 +296,13 @@ class Catalog:
             if to_vault(file) not in chosen
             and not (folders and f"{to_vault(file)}/".startswith(folders))
         )
+
+
+def _mark_unreachable(files: dict[str, FileRecord], folder: str) -> None:
+    """A share that does not answer is not an empty folder."""
+    for path, record in files.items():
+        if path.startswith(folder):
+            files[path] = record._replace(state=FileState.UNKNOWN)
 
 
 class _DiskScan:

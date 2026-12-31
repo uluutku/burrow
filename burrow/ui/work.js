@@ -106,7 +106,8 @@ export function drawJob(state) {
   $("#job").hidden = !job;
   if (!job) return;
   // A move also uploads, but only to find out that Drive has everything already.
-  const isUpload = job === "upload" && upload !== null;
+  const isKeeping = job === "keep";
+  const isUpload = (job === "upload" || isKeeping) && upload !== null;
   const share = step?.total ? step.done / step.total : null;
   $("#job-title").textContent = describeTitle({ ...state, upload: isUpload ? upload : null });
   $("#job-status").textContent = isUpload
@@ -129,7 +130,9 @@ export function drawJob(state) {
   drawBars(bars, isUpload);
 
   const isSending = isUpload && !(step && upload.sent >= upload.total);
-  $("#limit").hidden = $("#job-pause").hidden = !isSending;
+  $("#job-pause").hidden = !isSending;
+  // The kept folders have a limit of their own.
+  $("#limit").hidden = !isSending || isKeeping;
   $("#job-pause").textContent = isPaused ? t("Go on") : t("Pause");
   $("#job-cancel").hidden = !state.can_cancel || job === "previews";
   if (Date.now() - limitTouched > 4000) {

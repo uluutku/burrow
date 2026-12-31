@@ -2,6 +2,7 @@
 
 import { app, ask, call } from "./app.js";
 import { $, create, icon, placeIcon } from "./dom.js";
+import { describeKept } from "./keeping.js";
 import { attachPicture } from "./pictures.js";
 import { showSelection } from "./selection.js";
 import { compare, date, size, t } from "./text.js";
@@ -154,11 +155,15 @@ function describeFolder(folder) {
     name: folderName(folder.name, view.folders.length),
     kind: "folder",
     size: folder.size,
+    note: folder.kept ? `${t("kept backed up")} · ${describeKept(folder.kept)}` : "",
     detail: t("{n:file|files}", { n: folder.count }),
     where: isMixed
       ? create("span", { className: "where" }, placeIcon(isInCloud ? "changed" : "local"), t("Mixed"))
       : describeState(state, folder.verified),
-    cardInfo: [`${t("{n:file|files}", { n: folder.count })}, ${size(folder.size)}`],
+    cardInfo: [
+      `${t("{n:file|files}", { n: folder.count })}, ${size(folder.size)}`,
+      ...(folder.kept ? [create("em", { textContent: t("kept backed up") })] : []),
+    ],
     open: () => openFolder([...view.folders, folder.name]),
   };
 }
@@ -220,7 +225,7 @@ function createCard(entry, input) {
     "div",
     {
       className: `card ${entry.kind}`,
-      title: entry.name,
+      title: [entry.name, entry.note].filter(Boolean).join("\n"),
       tabIndex: 0,
       onclick: entry.open,
       onkeydown: (event) => {
@@ -242,7 +247,7 @@ function createRow(entry, input) {
     create(
       "td",
       { className: `name ${entry.kind}`, title: entry.name, onclick: entry.open },
-      create("div", {}, icon(entry.kind), name),
+      create("div", {}, icon(entry.kind), name, create("small", { textContent: entry.note ?? "" })),
     ),
     create("td", {}, entry.where),
     create("td", { className: "number", textContent: entry.detail }),

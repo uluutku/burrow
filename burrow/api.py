@@ -33,7 +33,7 @@ from .jobs.verify import Check
 from .messages import BurrowError
 from .open_vault import OpenVault
 from .other_backup import read_other_backup
-from .paths import files_below, is_disk_connected, is_video, to_vault, to_windows
+from .paths import as_folder, files_below, is_disk_connected, is_video, to_vault, to_windows
 from .player.player import WindowTexts
 from .recovery import make_code
 from .room import RoomSearch, make_room
@@ -63,6 +63,11 @@ def answers[**P](
             return {"error": error.message.to_json()}
 
     return call
+
+
+def _refuse_network_names(paths: Iterable[str]) -> None:
+    if any(path.startswith("\\\\") for path in paths):
+        raise BurrowError("Choose a network folder by its drive letter, for example M:.")
 
 
 def _sum_up_oversized(sizes: Mapping[str, int]) -> Json:
@@ -103,7 +108,7 @@ class Api:
             "language": app.settings.language,
         }
         if not vault:
-            return state
+            return {**state, "kept_folders_wait": app.keeping.waits_for_password}
         worker, film = vault.worker, vault.player.state
         job, step = worker.current, worker.step
         other_backup, health = app.settings.other_backup, app.backup_watch.health
@@ -124,6 +129,7 @@ class Api:
             "film": film.to_json() if film else None,
             "preferences": asdict(vault.preferences),
             "other_backup": other_backup.name if other_backup else None,
+            "keeping": app.keeping.to_json(vault),
             "backup_health": health.to_json() if health else None,
             "leftovers": vault.leftovers.to_json() if vault.leftovers else None,
         }
@@ -133,8 +139,7 @@ class Api:
         self._app.touch()
 
     def set_language(self, language: str) -> None:
-        self._app.settings = self._app.settings.with_language(language)
-        self._app.settings.save(self._app.folders.settings)
+        self._app.change_settings(language=language)
 
     # ---------------------------------------------------------------- unlocking and locking
 
@@ -184,6 +189,9 @@ class Api:
     def list_folder(self, folder: str, state_filter: str, search: str) -> Json:
         vault = self._vault
         listed = vault.catalog.tree.list_folder(folder, state_filter, search)
+        kept = {as_folder(entry["folder"]): entry for entry in self._app.keeping.folders(vault)}
+        for subfolder in listed["folders"]:
+            subfolder["kept"] = kept.get(subfolder["path"])
         buffered = {video.key: video.size for video in vault.player.buffer.videos()}
         for file in listed["files"]:
             path = file["path"]
@@ -257,8 +265,7 @@ class Api:
         return self._check_chosen(chosen) if chosen else {}
 
     def _check_chosen(self, chosen: list[str]) -> Json:
-        if any(path.startswith("\\\\") for path in chosen):
-            raise BurrowError("Choose a network folder by its drive letter, for example M:.")
+        _refuse_network_names(chosen)
         moves, changed = self._compare_chosen(chosen)
         self._chosen = chosen, moves
         videos = len(self._new_videos())
@@ -383,6 +390,40 @@ class Api:
     @answers
     def shrink(self) -> None:
         self._shrink_as_planned()
+
+    # ---------------------------------------------------------------- folders that are kept
+
+    @answers
+    def get_keeping(self) -> Json:
+        return self._app.keeping.describe(self._vault)
+
+    @answers
+    def choose_kept_folder(self) -> None:
+        self._keep(self._ask_for_paths(folder=True, several=False))
+
+    @answers
+    def keep_folders(self, paths: list[str]) -> None:
+        self._keep([to_windows(path.rstrip("/")) for path in paths if path.endswith("/")])
+
+    def _keep(self, folders: list[str]) -> None:
+        _refuse_network_names(folders)
+        if folders:
+            self._app.keeping.keep(self._vault, folders)
+            self._vault.worker.add(ScanDisks())
+
+    @answers
+    def stop_keeping(self, folder: str) -> None:
+        self._app.keeping.stop_keeping(self._vault, folder)
+
+    @answers
+    def change_keeping(self, changes: Json) -> None:
+        self._app.require_vault()
+        self._app.keeping.change_by_user(changes)
+
+    @answers
+    def check_kept_folders(self) -> None:
+        self._app.require_vault()
+        self._app.keeping.check_now()
 
     # ---------------------------------------------------------------- room on the disks
 

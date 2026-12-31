@@ -29,6 +29,7 @@ app.update = async () => {
     shownRevision = -1;
     showScreen(state);
   }
+  $("#lock-waiting").hidden = !state.kept_folders_wait;
   if (!state.is_open) return;
 
   drawQuestions(view.isVault ? state.questions : []);
@@ -36,7 +37,7 @@ app.update = async () => {
     shownRevision = state.revision;
     await draw();
   }
-  drawHealth(state.backup_health, !view.isVault);
+  drawHealth(state, view.isVault);
   drawDisks();
   drawFilm(state.film);
   drawJob(state);
@@ -85,7 +86,7 @@ async function openTab(name) {
   $("#search").value = "";
   view.selected.clear();
   showTab(name);
-  drawHealth(app.state.backup_health, !view.isVault);
+  drawHealth(app.state, view.isVault);
   await draw();
   if (name === "other") await loadOtherBackup();
 }

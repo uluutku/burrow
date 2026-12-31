@@ -136,6 +136,8 @@ class Engine:
         self.cache_is_stale = False
         # A film that is being watched needs the line more than an upload does.
         self.share_the_line = False
+        # Some jobs have a limit that is not the one the user set for uploads.
+        self._own_limit: float | None = None
 
     # ---------------------------------------------------------------- session
 
@@ -248,13 +250,17 @@ class Engine:
     # ---------------------------------------------------------------- limits and obstacles
 
     def _bandwidth_limit(self) -> str:
-        limit = self._state.upload_limit
+        limit = self._state.upload_limit if self._own_limit is None else self._own_limit
         if self.share_the_line:
             limit = min(limit or 0.5, 0.5)
         if not limit:
             return "off"
         # upload:download. Reading back is never slowed.
         return f"{max(_SLOWEST_LIMIT_KB, int(limit * 10**6 / 1024))}K:off"
+
+    def use_own_limit(self, limit: float | None) -> None:
+        self._own_limit = limit
+        self.apply_upload_limit()
 
     def apply_upload_limit(self) -> None:
         session = self._session

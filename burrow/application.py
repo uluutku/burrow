@@ -4,11 +4,14 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
 
 from . import legacy, setup
 from .backup_health import BackupWatch
 from .file_tree import FileTree
 from .folders import Folders
+from .keeping import Keeping
 from .messages import BurrowError
 from .open_vault import OpenVault, Overrides
 from .recovery import read_code
@@ -43,12 +46,14 @@ class Application:
         self.vault: OpenVault | None = None
         self.other_backup: FileTree | None = None
         self.backup_watch = BackupWatch()
+        self.keeping = Keeping(self)
         self._make_storage = make_storage
         self._legacy_key_file = legacy_key_file
         self._overrides = overrides or Overrides()
         self._last_used = time.time()
         self._film_position: object = None
         self._lock = threading.RLock()
+        self._settings_lock = threading.Lock()
         self._is_closed = False
         os.makedirs(folders.profile, exist_ok=True)
         threading.Thread(target=self._keep_house, daemon=True).start()
@@ -63,6 +68,11 @@ class Application:
                 file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
         except OSError:
             pass
+
+    def change_settings(self, **changes: Any) -> None:
+        with self._settings_lock:
+            self.settings = replace(self.settings, **changes)
+            self.settings.save(self.folders.settings)
 
     # ---------------------------------------------------------------- unlocking and locking
 
@@ -152,7 +162,7 @@ class Application:
                     "The vault is not locked while something is running."
                     " Wait until it is done, or cancel it."
                 )
-            vault.worker.cancel()
+            vault.worker.interrupt()
             until = time.time() + _LONGEST_WAIT_FOR_JOB
             while vault.worker.current and time.time() < until:
                 time.sleep(0.05)
@@ -215,8 +225,14 @@ class Application:
             if not vault.worker.is_paused:
                 vault.upload_progress.sample()
             self._note_film(vault)
+            try:
+                self.keeping.look_at_the_clock(vault)
+            except Exception as error:  # noqa: BLE001 - the vault must still be locked in time
+                self.note(f"keeping: {type(error).__name__} {str(error)[:80]}")
             last_used = max(self._last_used, vault.worker.last_used)
-            if not vault.worker.is_busy and time.time() - last_used > self.LOCK_AFTER_SECONDS:
+            is_idle = time.time() - last_used > self.LOCK_AFTER_SECONDS
+            is_needed = vault.worker.is_busy or self.keeping.holds_vault_open(last_used)
+            if is_idle and not is_needed:
                 self.lock()
 
     def _note_film(self, vault: OpenVault) -> None:

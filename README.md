@@ -59,6 +59,9 @@ list a file by name while its content is empty, so Burrow never takes "upload co
   at them. Moving over one shows eight moments of the video.
 - **Follows moved files.** Burrow finds files that were moved or renamed, asks, compares the whole
   content and corrects the record. Nothing is uploaded again.
+- **Keeps folders backed up.** Choose folders here or on a network drive. What is new or changed in
+  them goes up every night, in the hours and at the speed you set. The folders are only read, and
+  what is deleted there stays in Drive.
 - **Makes room on your disks.** Click a disk in the sidebar and say how much you need. One list shows
   what could go, from what costs you nothing (files that are safe in Drive) to what costs the most.
 - **Makes videos smaller.** H.264 videos become AV1 with the same picture size and sound. The new

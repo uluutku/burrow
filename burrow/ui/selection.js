@@ -4,6 +4,7 @@ import { app, ask, call } from "./app.js";
 import { checkbox, closeDialog, confirm, confirmationField, openDialog } from "./dialogs.js";
 import { $, create } from "./dom.js";
 import { clearSelection, countText, selectEverything, view } from "./files.js";
+import { keepFolders } from "./keeping.js";
 import { openShrinking, shrinkOption } from "./shrinking.js";
 import { t } from "./text.js";
 
@@ -95,6 +96,12 @@ class Selection {
         "Make smaller",
         () => openShrinking(this.paths, this.filter, clearSelection),
         "Videos in a newer format take less room and look the same.",
+      ],
+      [
+        this.paths.every((path) => path.endsWith("/")) && this.count("both", "local", "changed"),
+        "Keep backed up",
+        () => keepFolders(this.paths),
+        "What is new or changed in this folder goes to Drive by itself every night.",
       ],
       [this.count("both"), "Delete here", () => this.removeHere()],
       [

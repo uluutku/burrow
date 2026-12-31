@@ -29,6 +29,11 @@ def to_vault(path: str) -> str:
     return f"/{path[0].upper()}/" + path[3:].replace("\\", "/")
 
 
+def as_folder(path: str) -> str:
+    """The vault path of a Windows folder with a slash at the end, also for a whole disk."""
+    return f"{to_vault(path).rstrip('/')}/"
+
+
 def disk_root(vault_path: str) -> str:
     return f"{vault_path[1]}:\\"
 

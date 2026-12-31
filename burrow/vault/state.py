@@ -27,6 +27,14 @@ class Preferences:
     buffer_gb: int = 100
 
 
+@dataclass(frozen=True)
+class KeptFolder:
+    """What came out when it was last looked at."""
+
+    checked: str = ""
+    problem: str = ""
+
+
 @dataclass
 class VaultState:
     """Values are replaced and never changed in place, so any thread can save at any time."""
@@ -42,6 +50,12 @@ class VaultState:
     # Folders and files the user added, and what was taken off the list below them.
     sources: tuple[str, ...] = ()
     excluded: tuple[str, ...] = ()
+
+    # Folders whose new and changed files go up by themselves, and when that worked or failed.
+    kept: dict[str, KeptFolder] = field(default_factory=dict)
+    keep_runs: tuple[tuple[str, bool], ...] = ()
+    # The message about the last run, if it failed.
+    keep_failure: dict[str, Any] | None = None
 
     # Megabytes a second, 0 for no limit.
     upload_limit: float = 1.0
@@ -92,6 +106,8 @@ class VaultState:
         values["shrinking"] = {
             file: (size, time) for file, (size, time) in data.get("shrinking", {}).items()
         }
+        values["kept"] = {f: KeptFolder(**known) for f, known in data.get("kept", {}).items()}
+        values["keep_runs"] = tuple((when, ok) for when, ok in data.get("keep_runs", ()))
         values["damaged_files"] = frozenset(data.get("damaged_files", ()))
         values["keys"] = VaultKeys(**data["keys"])
         values["location"] = VaultLocation(**data["location"])

@@ -149,3 +149,32 @@ def test_room_from_the_sidebar(
         assert not os.path.exists(saved)
 
     _run(window, use)
+
+
+def test_kept_folder_from_the_settings(
+    lab: Lab, window: webview.Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = write(lab.path("documents", "a.bin"), MB)
+    os.utime(file, (1.7e9, 1.7e9))
+    monkeypatch.setattr(window, "create_file_dialog", lambda *_, **__: (lab.path("documents"),))
+    # Not in the hours that are set, whenever the tests run.
+    hour = (time.localtime().tm_hour + 12) % 24
+    lab.app.keeping.change(start=f"{hour:02}:00", end=f"{(hour + 1) % 24:02}:00")
+
+    def use(page: Page) -> None:
+        page.click("Settings")
+        page.click("Open")
+        page.click("Add a folder")
+        page.wait_for("document.querySelector('.kept')")
+        assert "not checked yet" in page.text(".kept")
+        page.click("Close")
+        page.wait_for("document.querySelector('#backup-health').innerText.includes('First backup')")
+        page.click("1 kept folder")
+        page.click("Back up now")
+        page.wait_for(
+            "document.querySelector('#notice span').innerText.includes('1 file uploaded')", 60
+        )
+        page.wait_for("document.querySelector('#backup-health').innerText.includes('Last backup')")
+        assert lab.is_safe(file)
+
+    _run(window, use)

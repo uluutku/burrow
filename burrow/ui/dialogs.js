@@ -2,6 +2,7 @@
 
 import { app, ask, call, showNotice } from "./app.js";
 import { $, create } from "./dom.js";
+import { openKeeping } from "./keeping.js";
 import { LANGUAGES, count, currentLanguage, date, say, size, t, translatePage, useLanguage } from "./text.js";
 
 export const isDialogOpen = () => $("#dialog").open;
@@ -125,6 +126,11 @@ export async function openSettings(redraw) {
         "div",
         { className: "settings" },
         ...setting(t("Language"), "", language),
+        ...setting(
+          t("Kept folders"),
+          t("Folders whose new and changed files go to Drive by themselves."),
+          button("Open", leaveTo(openKeeping)),
+        ),
         ...setting(t("Blur the pictures"), t("They become clear when you point at them."), blur),
         ...setting(
           t("Folder of the video buffer"),

@@ -73,6 +73,7 @@ export function when(text) {
   const time = moment.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const midnight = (day) => new Date(day).setHours(0, 0, 0, 0);
   const daysAgo = Math.round((midnight(Date.now()) - midnight(moment)) / 86_400_000);
+  if (daysAgo === -1) return t("tomorrow at {time}", { time });
   if (daysAgo === 1) return t("yesterday at {time}", { time });
   if (daysAgo) return t("on {date} at {time}", { date: date(moment), time });
   return moment.getHours() < FIRST_LIGHT ? t("tonight at {time}", { time }) : t("today at {time}", { time });

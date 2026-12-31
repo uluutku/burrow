@@ -34,7 +34,8 @@ So no piece is ever downloaded to be checked. Hashes of verified objects are kep
 | `changes.py`, `finder.py` | Notices moved, new and changed files, and prepares the questions |
 | `room.py`, `program_files.py` | Finds what could make room on a disk. Changes nothing itself |
 | `video_rules.py`, `shrink_plan.py`, `encoder.py` | Which videos can get smaller, and ffmpeg |
-| `backup_health.py` | Asks whether the backup of another computer ran |
+| `keeping.py` | Decides when the kept folders are backed up |
+| `backup_health.py` | Judges whether backups ran, of the kept folders and of another computer |
 | `worker.py` | The queue of jobs: progress, cancelling, results |
 | `open_vault.py` | Everything that exists only while the vault is unlocked |
 | `application.py`, `api.py` | Unlocking and setup, and the methods the page can call |
@@ -105,6 +106,27 @@ of the items it was shown. `make_room` then adds ordinary jobs: `RemoveHere` for
 Drive, `ShrinkVideos`, and for folders `Upload` followed by `RemoveHere`, which makes its own proof.
 Only files that were there during the search are deleted. If Burrow is closed before the last step,
 the upload goes on at the next start and the files here simply stay.
+
+## Folders that are kept
+
+`jobs/keep.py` is an ordinary upload with another beginning. It looks at the kept folders, takes the
+files that the list shows as new or changed, and hands them to the same `Uploader`.
+
+- **The folders are only read.** Nothing is deleted in Drive because it is gone there. A changed file
+  replaces its older version in Drive under the same rule as everywhere: after it was verified.
+- **A folder that cannot be reached is not an empty one.** It is reported and tried again after ten
+  minutes, and its files are listed as "disk not connected".
+- **A file saved in the last three minutes waits.** So a file that changes during its upload always
+  has another time afterwards. Its content is then compared, and it goes up again if it differs.
+- **Everything the user starts comes first.** The job stops at once (`Worker.interrupt`), which takes
+  nothing back, and goes on when the queue is empty. Locking the vault stops it in the same way.
+- **What is left needs no note**, because the next look finds it. `VaultState.unfinished` stays
+  empty, or an interrupted night would go on by day and at full speed.
+
+The hours are in `settings.json`, because the lock screen has to know whether a backup is waiting.
+The names of the folders are in the vault. The password is never stored: if the vault was locked
+all night, the backup starts when it is opened. The user can choose that Burrow does not lock itself
+before the night's backup is done.
 
 ## Playing a video
 

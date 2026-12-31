@@ -89,6 +89,13 @@ class FileTree:
         record = self.files.get(path)
         return record.state if record else None
 
+    def count_waiting(self, folder: str) -> int:
+        """Files below a folder that are new or changed. The folder ends with a slash."""
+        totals = self._totals.get(folder, {})
+        return sum(
+            totals[state].count for state in (FileState.LOCAL, FileState.CHANGED) if state in totals
+        )
+
     def list_folder(self, folder: str, state_filter: str, search: str) -> dict[str, Any]:
         search = search.lower().strip()
         if search:

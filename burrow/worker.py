@@ -52,6 +52,8 @@ class Job(ABC):
     changes_files: ClassVar[bool] = True
     # False for work that happens by itself, which must not keep the vault open.
     counts_as_use: ClassVar[bool] = True
+    # Stops when the user starts something else, because it goes on by itself later.
+    gives_way: ClassVar[bool] = False
 
     def prepare(self, vault: "OpenVault") -> None:  # noqa: B027
         """Called before the job can be cancelled."""
@@ -107,10 +109,11 @@ class Worker:
         self._vault = vault
         self._note = note
         self._waiting: deque[Job] = deque()
-        self._changed = threading.Condition()
+        self._changed = threading.Condition(threading.RLock())
         self._stopped = False
         self.current: Job | None = None
         self.is_cancelled = False
+        self._is_interrupted = False
         self.is_paused = False
         self.step: Step | None = None
         # The latest result, with the time so that the page shows it once.
@@ -125,6 +128,8 @@ class Worker:
             if not (unless_waiting and job in self._waiting):
                 self._waiting.append(job)
                 self._changed.notify_all()
+            if self.current and self.current.gives_way and job.counts_as_use:
+                self.interrupt()
 
     @property
     def is_busy(self) -> bool:
@@ -144,6 +149,13 @@ class Worker:
             self.is_cancelled = True
             job.on_cancel(self._vault)
             self._vault.engine.kill()
+
+    def interrupt(self) -> None:
+        """Like a cancel, but nobody decided against the job, so nothing is taken back."""
+        with self._changed:
+            if self.current:
+                self._is_interrupted = self.is_cancelled = True
+                self._vault.engine.kill()
 
     def pause(self, on: bool) -> None:
         self._vault.engine.pause(on)
@@ -173,7 +185,7 @@ class Worker:
                     self._changed.wait()
                 if self._stopped:
                     return
-                self.is_cancelled = False
+                self.is_cancelled = self._is_interrupted = False
                 job = self._waiting.popleft()
                 job.prepare(self._vault)
                 self.current = job
@@ -218,10 +230,10 @@ class Worker:
         except (OSError, MissingError) as error:
             self._note(f"{job.name}: {type(error).__name__} {str(error)[:80]}")
             if job.counts_as_use:
-                problem = _describe(error)
+                problem = describe(error)
         except DamagedError as error:
             self._note(f"{job.name}: damaged {error}")
-            problem = message('A record in Drive looks damaged. Select a file and choose "Check".')
+            problem = describe(error)
         except Exception as error:  # noqa: BLE001 - the next job must still be able to run
             self._note(f"{job.name}: {type(error).__name__} {str(error)[:200]}")
             problem = message(
@@ -231,6 +243,8 @@ class Worker:
             self.step = None
         if self.is_cancelled:
             self._vault.engine.close()
+            if self._is_interrupted:
+                return None
             return {"kind": "done", **message("Cancelled.").to_json()}
         self._vault.engine.close_if_broken()
         if problem:
@@ -238,7 +252,10 @@ class Worker:
         return {"kind": "done", **report.to_json()} if report else None
 
 
-def _describe(error: OSError | MissingError) -> Message:
+def describe(error: OSError | MissingError | DamagedError) -> Message:
+    """What such an error means for the user."""
+    if isinstance(error, DamagedError):
+        return message('A record in Drive looks damaged. Select a file and choose "Check".')
     file = getattr(error, "filename", None)
     if isinstance(file, str):  # Only errors about files on this computer name one.
         return message(

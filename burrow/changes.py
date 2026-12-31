@@ -12,11 +12,12 @@ from . import windows
 from .catalog import count_and_size
 from .file_tree import IN_CLOUD, ONLY_IN_CLOUD, FileState
 from .finder import Search, group_moves
+from .jobs.keep import KeepFolders
 from .jobs.moves import CompareTimes, Moves, RecordMoves
 from .jobs.refresh import Refresh, ScanDisks
 from .jobs.remove import PruneOldVersions
 from .jobs.upload import Upload
-from .paths import folder_of, to_vault, to_windows
+from .paths import as_folder, folder_of, to_vault, to_windows
 from .worker import Job
 
 if TYPE_CHECKING:
@@ -82,7 +83,7 @@ class Changes:
         if not self._vault.catalog.is_loaded:
             return
         self._drop_outdated_notes()
-        if isinstance(job, Refresh | Upload | RecordMoves):
+        if isinstance(job, Refresh | Upload | RecordMoves | KeepFolders):
             self._look_for_old_versions(after_refresh=isinstance(job, Refresh))
         self._compare_unclear_times()
         self._update_move_questions()
@@ -364,10 +365,13 @@ class Changes:
             return []
         moved = {file for question in self._moves for _, file in question.moves}
         tree = self._vault.catalog.tree
+        kept = tuple(map(as_folder, self._vault.state.kept))
         return [
             path
             for path in self._new_files
-            if tree.state(path) == FileState.LOCAL and to_windows(path) not in moved
+            if tree.state(path) == FileState.LOCAL
+            and to_windows(path) not in moved
+            and not path.startswith(kept)  # These go up without a question.
         ]
 
     def answer_move(self, question_id: str, accepted: bool) -> None:

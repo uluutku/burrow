@@ -150,13 +150,18 @@ class Uploader:
         *,
         is_move: bool = False,
         with_pictures: Collection[str] = (),
+        goes_on_at_start: bool = True,
     ) -> None:
-        """A move uploads files whose content should be in the vault already."""
+        """A move uploads files whose content should be in the vault already.
+
+        Without ``goes_on_at_start``, somebody else remembers what is left after a crash.
+        """
         self._work = work
         self._vault = work.vault
         self._paths = tuple(paths)
         self._is_move = is_move
         self._with_pictures = with_pictures
+        self._goes_on_at_start = goes_on_at_start
         self._file_ids: dict[str, int] = {}
         self._result = UploadResult()
         self._most_bytes_for_move = 0
@@ -164,8 +169,9 @@ class Uploader:
 
     def run(self) -> UploadResult:
         work, vault, state = self._work, self._vault, self._vault.state
-        state.unfinished = tuple(sorted({*state.unfinished, *self._paths}))
-        vault.save()
+        if self._goes_on_at_start:
+            state.unfinished = tuple(sorted({*state.unfinished, *self._paths}))
+            vault.save()
         work.engine.remove_stale_locks()
         refresh(work)
         files = self._list_files()
